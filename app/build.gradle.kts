@@ -131,20 +131,27 @@ dependencies {
 
 
 // Public Apache-2.0 OCR language data are verified and generated outside Git.
+// Hebrew: HeOCR P-hist MEASURED v1.1 (a fine-tune of Rivok Full for printed Hebrew), pinned to a commit. Measured on
+// 38 pages of printed Hebrew books (pesher test set, 1,083 lines): 4.99% character errors, against 24.2% for the
+// tessdata_fast heb model it replaces (32.5% vs 7.52% with eng added). English: tessdata_fast, unchanged.
 val ocrAssets = layout.buildDirectory.dir("generated/ocr-assets")
 val prepareOcrAssets by tasks.registering {
     val revision = "87416418657359cb625c412a48b6e1d6d41c29bd"
-    val models = mapOf("heb" to "11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db",
-        "eng" to "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2")
-    inputs.property("revision", revision); inputs.property("models", models)
+    val heocr = "https://huggingface.co/HeOCR/heocr-p-hist-measured/resolve/dffe34fd9813ad830993b3ce79cc545d616730af/phist_v2.traineddata"
+    val models = mapOf(
+        "heocr_phist" to (heocr to "d30f49a830390e90177240b55515c3ba4cd2646250dc34799bc2b4963f3fddd8"),
+        "eng" to ("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$revision/eng.traineddata" to "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2"))
+    inputs.property("models", models.mapValues { it.value.toList() })
     outputs.dir(ocrAssets)
     doLast {
         val target = ocrAssets.get().dir("tessdata").asFile.apply { mkdirs() }
-        models.forEach { (language, expected) ->
+        target.listFiles()?.filter { it.name.removeSuffix(".traineddata") !in models }?.forEach { it.delete() }
+        models.forEach { (language, source) ->
+            val (url, expected) = source
             val file = target.resolve("$language.traineddata")
             fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it.toInt() and 255) }
             if (!file.isFile || digest(file.readBytes()) != expected) {
-                val connection = URI("https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/$revision/$language.traineddata").toURL().openConnection()
+                val connection = URI(url).toURL().openConnection()
                 connection.connectTimeout = 30000; connection.readTimeout = 60000
                 val bytes = connection.getInputStream().use { it.readBytes() }
                 check(digest(bytes) == expected) { "OCR model digest mismatch: $language" }
