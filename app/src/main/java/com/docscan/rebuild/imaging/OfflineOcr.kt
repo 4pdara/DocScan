@@ -16,7 +16,10 @@ import java.security.MessageDigest
 /** Recognized words of a page and the size of the rendering their boxes refer to. */
 data class PageText(val words: List<com.docscan.rebuild.export.OcrWord>, val width: Int, val height: Int)
 
-/** Hebrew/English recognition stays on the device. Models are bundled; no network permission is needed. */
+/**
+ * Hebrew/English recognition stays on the device. Models are bundled; no network permission is needed.
+ * The language choices stay "heb", "heb+eng" and "eng"; Hebrew is read by HeOCR P-hist ([HEBREW]).
+ */
 class OfflineOcr(private val store: ScanStore) {
     suspend fun recognize(sheet: Sheet, languages: String = "heb+eng"): String = read(sheet, languages) { _, text, _ -> text }
 
@@ -48,7 +51,7 @@ class OfflineOcr(private val store: ScanStore) {
         require(languages in listOf("heb+eng","heb","eng"))
         lock.withLock {
             val root=File(store.context.filesDir,"ocr");val data=File(root,"tessdata").apply { check(isDirectory || mkdirs()) }
-            for((language,expected) in models) {
+            for((language,expected) in models.filterKeys { it in engineLanguages(languages).split('+') }) {
                 val target=File(data,"$language.traineddata")
                 fun digest(file:File)=MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString(""){ "%02x".format(it.toInt() and 255) }
                 if(!target.isFile || digest(target)!=expected) {
@@ -63,7 +66,7 @@ class OfflineOcr(private val store: ScanStore) {
             val bitmap=ImagePipeline.render(store.source(sheet),recipe,edge)
             val engine=TessBaseAPI()
             try {
-                check(engine.init(root.path,languages,TessBaseAPI.OEM_LSTM_ONLY)) { "OCR initialization failed" }
+                check(engine.init(root.path,engineLanguages(languages),TessBaseAPI.OEM_LSTM_ONLY)) { "OCR initialization failed" }
                 engine.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
                 // preserve_interword_spaces drops the space before many Hebrew words (measured on a printed title page).
                 engine.setImage(bitmap)
@@ -80,6 +83,10 @@ class OfflineOcr(private val store: ScanStore) {
             .map { it.replace(Regex("[ \\t]+")," ").trim() }.filter { it.isNotEmpty() }.joinToString("\n")
             .replace(Regex("(?<=\\p{InHebrew})''(?=\\p{InHebrew})"),"\"")
         private val lock=Mutex()
-        private val models=mapOf("heb" to "11f9e43ab227f786352a50f75c94c2e9906f1baba86d93276da19da7ce0904db","eng" to "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2")
+        /** The Hebrew model: HeOCR P-hist MEASURED v1.1 (Apache-2.0), see app/build.gradle.kts and NOTICE.md. */
+        const val HEBREW="heocr_phist"
+        /** Tesseract's language string for a choice: "heb" is read by [HEBREW]. */
+        fun engineLanguages(choice:String)=choice.split('+').joinToString("+") { if(it=="heb") HEBREW else it }
+        private val models=mapOf(HEBREW to "d30f49a830390e90177240b55515c3ba4cd2646250dc34799bc2b4963f3fddd8","eng" to "7d4322bd2a7749724879683fc3912cb542f19906c83bcc1a52132556427170b2")
     }
 }
