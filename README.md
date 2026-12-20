@@ -6,7 +6,7 @@
 - **טכנולוגיות:** Kotlin, ‏Jetpack Compose, ‏CameraX, ‏Room, ‏OpenCV ו־Tesseract.
 - **עבודה:** הכול רץ בטלפון, בלי חשבון ובלי שרת.
 
-**הגרסה הנוכחית: 1.4.1.** כל הגרסאות נמצאות ב־[Releases](https://github.com/4pdara/DocScan/releases), בתגיות `scanner-v*`.
+**הגרסה הנוכחית: 1.4.2.** כל הגרסאות נמצאות ב־[Releases](https://github.com/4pdara/DocScan/releases), בתגיות `scanner-v*`.
 - **הקובץ להורדה:** `DocScan-<גרסה>.apk`
 - **חתימת בדיקה:** `SHA256SUMS.txt`
 - **הערות לכל גרסה:** ב־[`docs/RELEASE_<גרסה>_HE.md`](docs/RELEASE_1.2.6_HE.md).
@@ -263,6 +263,7 @@
 ## גרסאות
 | גרסה | מה חדש |
 | --- | --- |
+| [1.4.2](docs/RELEASE_1.4.2_HE.md) | זיהוי טקסט בעברית במודל HeOCR P-hist: בספרי קודש מ־24% ל־5% אותיות שגויות |
 | [1.4.1](docs/RELEASE_1.4.1_HE.md) | העורך נפתח מיד אחרי צילום של דף אחד; זיהוי, קצוות ויישור ברקע |
 | [1.4.0](docs/RELEASE_1.4.0_HE.md) | תצוגת "צבע קסם" ו"מקצועי" שומרת על הכריכה; הזמנים מהטלפון |
 | [1.3.9](docs/RELEASE_1.3.9_HE.md) | זמני השלבים מהצילום ועד העורך |
