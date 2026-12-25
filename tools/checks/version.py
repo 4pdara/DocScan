@@ -45,6 +45,8 @@ same("app/build.gradle.kts, versionName", re.findall(r'"([\d.]+)(?:-[a-z-]+)?"',
 lines = re.sub(r"(?m)^\s*#.*$", "", workflow)
 same("scanner-release.yml, versions", re.findall(r"(?:DocScan |DocScan-|scanner-v|RELEASE_|versionName='|version_name=')(\d+\.\d+\.\d+)", lines), name)
 same("scanner-release.yml, version code", re.findall(r"(?:versionCode='|version_code=)(\d+)", lines), code)
+device = re.sub(r"(?m)^\s*#.*$", "", Path(".github/scanner-device-check.sh").read_text(encoding="utf-8"))
+same("scanner-device-check.sh, versions", re.findall(r"(?:DocScan-|versionName=)(\d+\.\d+\.\d+)", device), name)
 if not Path(f"docs/RELEASE_{name}_HE.md").is_file():
     problems.append(f"docs/RELEASE_{name}_HE.md is missing, and the release uses it as its notes")
 if f"**הגרסה הנוכחית: {name}.**" not in Path("README.md").read_text(encoding="utf-8"):

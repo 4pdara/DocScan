@@ -262,4 +262,18 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
             target
         } catch (failure: Throwable) { target.delete(); throw failure }
     }
+
+    companion object {
+        /** A day: an email app may read the file it was given hours later, when there is a connection. */
+        private const val KEEP_COPIES_MS = 24 * 60 * 60 * 1000L
+        private val COPY = Regex("[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\\.[a-z]+")
+
+        /**
+         * Removes the copies made for sharing or mail, a day after they were made; the documents themselves are elsewhere
+         * and stay. Only files named here by [DocumentOutput]: the ID photo tool keeps its photo in the same folder.
+         */
+        fun removeOldCopies(context: Context, now: Long = System.currentTimeMillis()) {
+            File(context.cacheDir, "exports").listFiles()?.forEach { if (it.isFile && COPY.matches(it.name) && now - it.lastModified() > KEEP_COPIES_MS) it.delete() }
+        }
+    }
 }
