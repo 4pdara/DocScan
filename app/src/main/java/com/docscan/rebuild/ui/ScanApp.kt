@@ -277,6 +277,7 @@ fun ScanApp(store: ScanStore) {
     LaunchedEffect(vm) { for (message in vm.notices) snack.showSnackbar(context.getString(message)) }
     LaunchedEffect(Unit) {
         runCatching { store.removeEmpty(setOfNotNull(draft, bookId)) }.onFailure { android.util.Log.w("DocScanRebuild", "Empty document cleanup failed", it) }
+        withContext(Dispatchers.IO) { DocumentOutput.removeOldCopies(context) }
     }
     val importer = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) vm.perform(R.string.imported) {
@@ -344,7 +345,7 @@ fun ScanApp(store: ScanStore) {
     fun markPages(change: (EditRecipe) -> EditRecipe) { val id = bookId ?: return; vm.perform(R.string.saved) { store.dao.snapshot(id).forEach { store.save(it, change(it.edit())) } } }
     val backupSaver=rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if(uri!=null)vm.perform(R.string.backup_saved) {
-            withContext(Dispatchers.IO) { requireNotNull(context.contentResolver.openOutputStream(uri,"wt")).use { LibraryBackup(store).export(it) } }
+            withContext(Dispatchers.IO) { LibraryBackup(store).export { requireNotNull(context.contentResolver.openOutputStream(uri,"wt")) } }
         }
     }
     val backupLoader=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->

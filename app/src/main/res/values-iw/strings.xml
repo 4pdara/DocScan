@@ -156,6 +156,8 @@
     <string name="restore_backup">שחזור מגיבוי</string>
     <string name="backup_hint">גיבוי מלא כולל מקורות, עריכות, סדר עמודים, סל מחזור וטקסט מזוהה. שחזור מוסיף מסמכים בלי להחליף קיימים. שמור את הגיבוי מחוץ לאפליקציה.</string>
     <string name="backup_saved">גיבוי הספרייה נשמר</string>
+    <string name="backup_not_made">הגיבוי לא נוצר. הקובץ שבחרת לא השתנה.</string>
+    <string name="backup_incomplete">הגיבוי נעצר באמצע. הקובץ שנשמר אינו שלם, ואין להסתמך עליו. ודא שיש מספיק מקום פנוי ונסה שוב.</string>
     <string name="backup_restored">הגיבוי שוחזר והמסמכים הקיימים נשמרו</string>
     <string name="extract_text">חילוץ טקסט</string>
     <string name="recognize_again">זיהוי מחדש</string>

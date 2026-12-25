@@ -2,6 +2,8 @@ package com.docscan.rebuild.data
 
 import android.graphics.BitmapFactory
 import androidx.room.withTransaction
+import com.docscan.rebuild.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
@@ -21,10 +23,32 @@ class LibraryBackup(private val store: ScanStore) {
         while(true){val n=input.read(buffer);if(n<0)break;md.update(buffer,0,n)}
         md.digest().joinToString(""){ "%02x".format(it.toInt() and 255) }
     }
-    suspend fun export(output: OutputStream) = withContext(Dispatchers.IO) {
+    suspend fun export(output: OutputStream) = export { output }
+    /**
+     * Writes the library to what [open] opens, and closes it. Everything that can refuse the backup is checked before
+     * [open] is called: opening a chosen file empties it, and it may hold an older backup.
+     */
+    suspend fun export(open: () -> OutputStream): Unit = withContext(Dispatchers.IO) {
+        val (metadata,sources)=try { prepare() } catch(e:CancellationException) { throw e } catch(e:Exception) {
+            android.util.Log.e("DocScanRebuild","Backup refused",e);throw UserMessage(R.string.backup_not_made)
+        }
+        try {
+            ZipOutputStream(BufferedOutputStream(open())).use { zip ->
+                zip.putNextEntry(ZipEntry("manifest.json"));zip.write(metadata);zip.closeEntry()
+                sources.forEach { source ->
+                    coroutineContext.ensureActive();zip.putNextEntry(ZipEntry("sources/"+source.name))
+                    source.inputStream().use { it.copyTo(zip) };zip.closeEntry()
+                }
+            }
+        } catch(e:CancellationException) { throw e } catch(e:Exception) {
+            android.util.Log.e("DocScanRebuild","Backup cut off",e);throw UserMessage(R.string.backup_incomplete)
+        }
+    }
+    /** The manifest, and the originals that go with it. */
+    private suspend fun prepare(): Pair<ByteArray,List<File>> {
         val (books,pages)=store.database.withTransaction { store.dao.allBooks() to store.dao.allPages() }
         require(books.size<=10000 && pages.size<=20000) { "Library exceeds backup entry limit" }
-        require(books.all { it.title.length<=1000 } && pages.all { it.recipe.length<=65536 && (it.ocrText?.length?:0)<=2_000_000 }) { "Library metadata exceeds backup limits" }
+        require(books.all { it.title.length<=1000 } && pages.all { it.recipe.length<=MAX_TEXT && (it.ocrText?.length?:0)<=MAX_TEXT }) { "Library metadata exceeds backup limits" }
         val sources=pages.distinctBy { it.source }.map { store.source(it) }
         require(sources.all { it.length()<=100L*1024*1024 } && sources.sumOf { it.length() }<=8L*1024*1024*1024) { "Library exceeds backup size limit" }
         val tags=DocumentTags(store.context);val folders=DocumentFolders(store.context);val placement=folders.placement()
@@ -39,14 +63,8 @@ class LibraryBackup(private val store: ScanStore) {
                     .put("size",file.length()).put("sha256",digest(file))
             }))
         val metadata=manifest.toString().toByteArray(Charsets.UTF_8)
-        require(metadata.size<=16*1024*1024) { "Backup manifest is too large" }
-        ZipOutputStream(BufferedOutputStream(output)).use { zip ->
-            zip.putNextEntry(ZipEntry("manifest.json"));zip.write(metadata);zip.closeEntry()
-            pages.distinctBy { it.source }.forEach { page ->
-                coroutineContext.ensureActive();zip.putNextEntry(ZipEntry("sources/"+page.source))
-                store.source(page).inputStream().use { it.copyTo(zip) };zip.closeEntry()
-            }
-        }
+        require(metadata.size<=MAX_MANIFEST) { "Backup manifest is too large" }
+        return metadata to sources
     }
     suspend fun restore(input: InputStream): Int = withContext(Dispatchers.IO) {
         val stage=File(store.context.cacheDir,"restore-${UUID.randomUUID()}").apply { check(mkdirs()) }
@@ -59,7 +77,7 @@ class LibraryBackup(private val store: ScanStore) {
                     require(!entry.isDirectory && (name=="manifest.json" || Regex("sources/[A-Za-z0-9_-]+\\.source").matches(name))) { "Unexpected backup entry" }
                     require(entries.add(name) && entries.size<=20001) { "Duplicate or excessive backup entries" }
                     val target=File(stage,if(name=="manifest.json")name else name.removePrefix("sources/"))
-                    val limit=if(name=="manifest.json")16L*1024*1024 else 100L*1024*1024
+                    val limit=if(name=="manifest.json")MAX_MANIFEST.toLong() else 100L*1024*1024
                     var size=0L;FileOutputStream(target).use { out ->
                         val buffer=ByteArray(65536)
                         while(true){val n=zip.read(buffer);if(n<0)break;size+=n;if(name!="manifest.json")total+=n;require(size<=limit && total<=8L*1024*1024*1024){"Backup too large"};out.write(buffer,0,n)}
@@ -81,9 +99,9 @@ class LibraryBackup(private val store: ScanStore) {
                 require(bounds.outWidth>0 && bounds.outHeight>0 && p.getInt("width")>0 && p.getInt("height")>0)
                 val dimensions=setOf(bounds.outWidth to bounds.outHeight,bounds.outHeight to bounds.outWidth)
                 require(p.getInt("width") to p.getInt("height") in dimensions)
-                require(p.getString("recipe").length<=65536);JSONObject(p.getString("recipe"))
+                require(p.getString("recipe").length<=MAX_TEXT);JSONObject(p.getString("recipe"))
                 val identity=file.length() to p.getString("sha256");require(sources.put(name,identity)?.let { it==identity }!=false)
-                require(p.optString("ocrText").length<=2_000_000)
+                require(p.optString("ocrText").length<=MAX_TEXT)
             }
             require(entries==sources.keys.map { "sources/$it" }.toSet()+"manifest.json")
             coroutineContext.ensureActive()
@@ -123,5 +141,11 @@ class LibraryBackup(private val store: ScanStore) {
             } }
             books.length()
         } finally { if(!committed)copied.forEach { it.delete() };stage.deleteRecursively() }
+    }
+    private companion object {
+        /** The edits or the recognised text of one page. A brush stroke is kept as its points: until 1.4.3 the edits were
+         *  limited to 65,536 characters, about a minute of drawing on one page. */
+        const val MAX_TEXT=2_000_000
+        const val MAX_MANIFEST=32*1024*1024
     }
 }
