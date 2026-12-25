@@ -44,6 +44,8 @@ interface ScanQueries {
     @Insert suspend fun insert(book: Notebook)
     @Insert suspend fun insert(page: Sheet)
     @Query("UPDATE sheets SET ocrText=CASE WHEN recipe=:recipe THEN ocrText ELSE NULL END, ocrRecipe=CASE WHEN recipe=:recipe THEN ocrRecipe ELSE NULL END, recipe=:recipe WHERE id=:id") suspend fun recipe(id: String, recipe: String)
+    /** A change that does not touch what the page says: its recognised text, with the user's corrections, stays. */
+    @Query("UPDATE sheets SET ocrRecipe=CASE WHEN ocrRecipe=recipe THEN :recipe ELSE ocrRecipe END, recipe=:recipe WHERE id=:id") suspend fun marks(id: String, recipe: String)
     @Query("UPDATE notebooks SET title=:title WHERE id=:id") suspend fun rename(id: String, title: String)
     @Query("UPDATE sheets SET position=:position WHERE id=:id") suspend fun position(id: String, position: Int)
     @Query("UPDATE notebooks SET trashedAt=:at WHERE id IN (:ids)") suspend fun trash(ids: List<String>, at: Long?)
@@ -159,21 +161,21 @@ object RecipeCodec {
             flatten = o.optJSONArray("flatten")?.let { a -> (0 until a.length()).map { a.optDouble(it, Double.NaN).toFloat() } }?.takeIf { Flattening.valid(it) }.orEmpty(),
             eraseColor = o.optBoolean("eraseColor", false),
             glare = o.optBoolean("glare", false), fingers = o.optBoolean("fingers", false), moire = o.optBoolean("moire", false),
-            erase = list("erase", 500).mapNotNull { m ->
+            erase = list("erase", MAX_MARKS).mapNotNull { m ->
                 val kind = m.optString("k").let { k -> EraseKind.values().firstOrNull { it.name == k } } ?: return@mapNotNull null
                 EraseMark(kind, points(m.optJSONArray("p")), m.optDouble("w", .03).toFloat()).takeIf { it.valid() }
             },
-            hides = list("hides", 500).mapNotNull { m ->
+            hides = list("hides", MAX_MARKS).mapNotNull { m ->
                 val kind = option(m, "k", HideKind.BLACK); val p = points(m.optJSONArray("p"))
                 if (p.size == 2) HideMark(kind, p[0], p[1]).takeIf { it.valid() } else null
             },
-            shapes = list("shapes", 500).mapNotNull { m ->
+            shapes = list("shapes", MAX_MARKS).mapNotNull { m ->
                 val kind = m.optString("k").let { k -> ShapeKind.values().firstOrNull { it.name == k } } ?: return@mapNotNull null
                 val p = points(m.optJSONArray("p"))
                 if (p.size == 2) ShapeMark(kind, p[0], p[1], m.optInt("c", 0xD32F2F) and 0xFFFFFF, m.optDouble("w", .006).toFloat()).takeIf { it.valid() } else null
             },
-            ink = list("ink", 500).mapNotNull { m -> InkStroke(points(m.optJSONArray("p")), m.optDouble("w", .01).toFloat(), m.optInt("c") and 0xFFFFFF, m.optInt("a", 255)).takeIf { it.valid() } },
-            texts = list("texts", 500).mapNotNull { m ->
+            ink = list("ink", MAX_MARKS).mapNotNull { m -> InkStroke(points(m.optJSONArray("p")), m.optDouble("w", .01).toFloat(), m.optInt("c") and 0xFFFFFF, m.optInt("a", 255)).takeIf { it.valid() } },
+            texts = list("texts", MAX_MARKS).mapNotNull { m ->
                 TextMark(m.optString("t").take(500), m.optDouble("x", .5).toFloat(), m.optDouble("y", .5).toFloat(), m.optDouble("s", .04).toFloat(), m.optInt("c", 0x1A1A1A) and 0xFFFFFF, option(m, "f", MarkFont.PLAIN)).takeIf { it.valid() }
             },
             watermarkSpot = MarkSpot(o.optDouble("spotX", .5).toFloat(), o.optDouble("spotY", .5).toFloat(), o.optDouble("spotAngle", -45.0).toFloat()).takeIf { it.valid() } ?: MarkSpot(),
@@ -237,6 +239,8 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
     suspend fun picture(id: String, bytes: ByteArray): Sheet = withContext(Dispatchers.IO) { store(id, bytes.inputStream()) }
     /** A text file's pages (TXT to PDF): each page a PNG original, with the text printed on it kept as its recognised text. */
     suspend fun textPages(id: String, text: String): List<Sheet> = withContext(Dispatchers.IO) {
+        // Refused as a whole rather than kept without its end.
+        if (text.length > com.docscan.rebuild.export.TextPages.MAX_CHARS) throw UserMessage(com.docscan.rebuild.R.string.text_too_long)
         val rendered = ArrayList<Pair<ByteArray, String>>()
         com.docscan.rebuild.export.TextPages.render(text) { bitmap, t -> rendered += java.io.ByteArrayOutputStream().also { check(bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)) }.toByteArray() to t }
         rendered.map { (bytes, t) -> coroutineContext.ensureActive(); store(id, bytes.inputStream()).also { check(dao.recognized(it.id, t, it.recipe) == 1) } }
@@ -266,7 +270,12 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
     }
     suspend fun save(page: Sheet, edit: EditRecipe) = withContext(Dispatchers.IO) {
         require(edit.valid())
-        dao.recipe(page.id, RecipeCodec.encode(edit))
+        put(page.id, edit)
+    }
+    /** Stores the edits of page [id]; its recognised text goes only when they change what is read on it. */
+    private suspend fun put(id: String, next: EditRecipe) {
+        val before = dao.page(id)?.edit(); val encoded = RecipeCodec.encode(next)
+        if (before != null && before.reading() == RecipeCodec.decode(encoded).reading()) dao.marks(id, encoded) else dao.recipe(id, encoded)
     }
     suspend fun move(bookId: String, id: String, direction: Int) = withContext(Dispatchers.IO) {
         lock.withLock { database.withTransaction {
@@ -285,8 +294,9 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
             val base = recipe.copy(outputAspect=null,curvature=BookCurve(),edges=emptyList(),flatten=emptyList())
             val pages = dao.snapshot(current.notebookId)
             pages.filter { it.position>current.position }.sortedByDescending { it.position }.forEach { dao.position(it.id,it.position+1) }
-            // Hidden areas stay hidden on the half they are on (mapped into its own coordinates).
-            fun half(crop: Frame) = base.copy(frame=crop,hides=recipe.hidesForHalf(position,crop==left))
+            // Everything on the spread moves to the half it is on, to its own coordinates; hidden areas stay hidden there.
+            fun half(crop: Frame) = recipe.recropped(crop,current.width,current.height).let { base.copy(frame=crop,hides=recipe.hidesForHalf(position,crop==left),
+                erase=it.erase,ink=it.ink,texts=it.texts,shapes=it.shapes,signatures=it.signatures) }
             dao.recipe(current.id,RecipeCodec.encode(half(crops[0])))
             val second = current.copy(id=UUID.randomUUID().toString(),position=current.position+1,recipe=RecipeCodec.encode(half(crops[1])),ocrText=null,ocrRecipe=null)
             dao.insert(second)
@@ -340,7 +350,7 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
             }
             val next = recipe.copy(numbers = format, numberPlace = numbered.numberPlace, numberText = text,
                 noteColor = if (recipe.footer != null || recipe.stamp != null) recipe.noteColor else numbered.noteColor)
-            if (next != recipe) dao.recipe(page.id, RecipeCodec.encode(next))
+            if (next != recipe) put(page.id, next)
         }
     }
 
@@ -351,7 +361,7 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
                 val recipe = page.edit()
                 val next = if (format == null) recipe.copy(numbers = null, numberText = null)
                     else recipe.copy(numbers = format, numberPlace = place, noteColor = colour)
-                if (next != recipe) dao.recipe(page.id, RecipeCodec.encode(next))
+                if (next != recipe) put(page.id, next)
             }
             renumber(bookId)
         } }
@@ -376,13 +386,15 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
     suspend fun replace(old: Sheet, fresh: Sheet): Sheet = withContext(Dispatchers.IO) {
         lock.withLock {
             database.withTransaction {
+                // A retake replaces a page of its own document only: anything else would remove a page the user did not choose.
+                require(old.notebookId == fresh.notebookId)
                 val before = old.edit(); val recipe = requireNotNull(dao.page(fresh.id)).edit()
                 val kept = recipe.copy(watermark = before.watermark ?: recipe.watermark, watermarkPlace = if (before.watermark != null) before.watermarkPlace else recipe.watermarkPlace,
                     watermarkStyle = if (before.watermark != null) before.watermarkStyle else recipe.watermarkStyle, watermarkSpot = if (before.watermark != null) before.watermarkSpot else recipe.watermarkSpot,
                     footer = before.footer ?: recipe.footer, footerPlace = if (before.footer != null) before.footerPlace else recipe.footerPlace,
                     stamp = before.stamp ?: recipe.stamp, stampPlace = if (before.stamp != null) before.stampPlace else recipe.stampPlace,
                     noteColor = if (before.footer != null || before.stamp != null) before.noteColor else recipe.noteColor)
-                dao.recipe(fresh.id, RecipeCodec.encode(kept))
+                put(fresh.id, kept)
                 dao.deletePage(old.id)
                 dao.position(fresh.id, old.position)
                 dao.snapshot(old.notebookId).forEachIndexed { i, p -> if (p.position != i) dao.position(p.id, i) }

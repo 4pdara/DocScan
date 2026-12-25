@@ -100,12 +100,21 @@ fun PageEditor(store: ScanStore, page: Sheet, busy: Boolean, snack: SnackbarHost
         if (page.recipe == saved) return@LaunchedEffect
         val before = RecipeCodec.decode(saved); val after = page.edit(); val mine = RecipeCodec.decode(encoded)
         if (mine.frame == before.frame && mine.edges == before.edges && mine.flatten == before.flatten && mine.outputAspect == before.outputAspect)
-            encoded = RecipeCodec.encode(mine.copy(frame = after.frame, edges = after.edges, flatten = after.flatten))
+            encoded = RecipeCodec.encode(mine.recropped(after.frame, page.width, page.height).copy(edges = after.edges, flatten = after.flatten))
         saved = page.recipe
+    }
+    // The crop moves from where it was when the marks were placed, not from the last step of the finger, so nothing drifts.
+    var cropStart by remember(page.id) { mutableStateOf<EditRecipe?>(null) }
+    var cropped by remember(page.id) { mutableStateOf<EditRecipe?>(null) }
+    fun crop(frame: Frame, aspect: Float?) {
+        val now = RecipeCodec.decode(encoded); if (cropStart == null || now != cropped) cropStart = now
+        change(requireNotNull(cropStart).recropped(frame, page.width, page.height).copy(outputAspect = aspect)); cropped = RecipeCodec.decode(encoded)
     }
     val fullTools = setOf("erase", "text", "brush", "addtext", "watermark", "hide", "shapes")
     var tool by rememberSaveable(page.id) { mutableStateOf(startTool?.takeIf { it !in fullTools }) }
     var full by rememberSaveable(page.id) { mutableStateOf(startTool?.takeIf { it in fullTools }) }
+    val held = LocalHeld.current
+    LaunchedEffect(full) { if (full == null) held.clear() }
     var tab by rememberSaveable { mutableStateOf(when (startTool) { "brush", "addtext", "watermark", "hide", "shapes" -> "marks"; else -> "image" }) }
     var original by rememberSaveable { mutableStateOf(false) }
     var export by remember { mutableStateOf(false) }
@@ -240,7 +249,8 @@ fun PageEditor(store: ScanStore, page: Sheet, busy: Boolean, snack: SnackbarHost
                     when (tool) {
                         "split" -> Column(Modifier.padding(horizontal=16.dp)) {
                             Text(stringResource(R.string.split_hint),style=MaterialTheme.typography.bodySmall)
-                            Slider(split,{split=it},valueRange=.15f.. .85f,modifier=Modifier.testTag("book-split-position"))
+                            // The line's place is counted from the photo's left, so the slider runs that way in Hebrew too.
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) { Slider(split,{split=it},valueRange=.15f.. .85f,modifier=Modifier.testTag("book-split-position")) }
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 Checkbox(rightFirst,{rightFirst=it});Text(stringResource(R.string.right_page_first),Modifier.weight(1f),style=MaterialTheme.typography.bodySmall)
                                 TextButton(onClick={onSplit?.invoke(edit,split,rightFirst)},enabled=!busy && runCatching { edit.frame.split(split) }.isSuccess){Text(stringResource(R.string.split_apply))}
@@ -315,7 +325,7 @@ fun PageEditor(store: ScanStore, page: Sheet, busy: Boolean, snack: SnackbarHost
                         "crop" -> Column {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(stringResource(R.string.crop_hint), Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                TextButton(onClick = { change(edit.copy(frame = Frame.FULL, outputAspect = null)) }) { Text(stringResource(R.string.full_photo)) }
+                                TextButton(onClick = { crop(Frame.FULL, null) }) { Text(stringResource(R.string.full_photo)) }
                             }
                             LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 item { FilterChip(selected = edit.outputAspect == null, onClick = { change(edit.copy(outputAspect = null)) }, label = { Text(stringResource(R.string.aspect_auto)) }) }
@@ -351,7 +361,7 @@ fun PageEditor(store: ScanStore, page: Sheet, busy: Boolean, snack: SnackbarHost
             Box(Modifier.weight(1f).fillMaxWidth().padding(12.dp).clipToBounds().background(ScanCharcoal).testTag("page-preview")) {
                 if (tool == "crop" || tool == "split") {
                     PagePicture(store, page, Modifier.fillMaxSize(), EditRecipe())
-                    if(tool=="crop") CropHandles(page.width.toFloat()/page.height,edit.frame) { frame -> change(currentEdit.copy(frame=frame)) }
+                    if(tool=="crop") CropHandles(page.width.toFloat()/page.height,edit.frame) { frame -> crop(frame, currentEdit.outputAspect) }
                     else Canvas(Modifier.fillMaxSize().testTag("split-preview")) {
                         val rect=fitImageRect(size,page.width.toFloat()/page.height)
                         val halves=runCatching { edit.frame.split(split) }.getOrNull()

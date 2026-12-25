@@ -23,11 +23,13 @@ object SensitiveText {
     }
 
     private val email = Regex("[A-Za-z0-9._%+\\-]+ ?@ ?[A-Za-z0-9\\-]+(?:\\.[A-Za-z0-9\\-]+)*\\.[A-Za-z]{2,}")
-    private val israeliPhone = Regex("(?<![\\d+])(?:\\+ ?972[ \\-]?\\(?0?\\)?|0)(?:5\\d|7\\d|[2-489])[ \\-]?\\d{3}[ \\-]?\\d{4}(?!\\d)")
+    /** What people and text recognition put between the groups of a number: spaces, dots, brackets, any dash. */
+    private const val GAP = "[ .()\\-\u05BE\u2010-\u2015]{0,3}"
+    internal val israeliPhone = Regex("(?<![\\d+])\\(?(?:(?:\\+ ?)?972$GAP(?:0\\)?)?|0)(?:5\\d|7\\d|[2-489])$GAP\\d{3}$GAP\\d{4}(?!\\d)")
     private val internationalPhone = Regex("(?<![\\d+])\\+ ?\\d[\\d ()\\-]{6,18}\\d(?!\\d)")
     private val cardNumber = Regex("(?<!\\d)\\d(?:[ \\-]?\\d){12,18}(?!\\d)")
-    /** Nine digits together, or eight and the check digit after a dash (leading zeros are sometimes left out). */
-    private val idNumber = Regex("(?<![\\d\\-])(?:\\d{7,8}-\\d|\\d{8,9})(?![\\d\\-])")
+    /** Nine digits together, or with the first or the check digit apart (leading zeros are sometimes left out). */
+    private val idNumber = Regex("(?<![\\d\\-])(?:(?:\\d[ \\-])?\\d{7}[ \\-]{1,3}\\d|\\d{8}[ \\-]{1,3}\\d|\\d{8,9})(?![\\d\\-])")
 
     /** Israeli ID check: digits weighted 1, 2, 1, 2 ...; a product over 9 counts its digit sum. */
     fun israeliId(digits: String): Boolean {

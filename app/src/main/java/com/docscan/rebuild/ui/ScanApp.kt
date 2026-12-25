@@ -34,9 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModel
-import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import com.docscan.rebuild.R
 import com.docscan.rebuild.data.*
 import com.docscan.rebuild.export.DocumentOutput
@@ -53,7 +56,50 @@ import java.io.File
 import java.text.DateFormat
 import java.util.Date
 
-class ScanViewModel(val store: ScanStore) : ViewModel() {
+class ScanViewModel(val store: ScanStore, private val kept: SavedStateHandle = SavedStateHandle()) : ViewModel() {
+    /** A value that screens follow, kept when the phone is turned and when Android closes the app in the background. */
+    private inner class Kept<T>(private val key: String, start: T) : kotlin.properties.ReadWriteProperty<Any?, T> {
+        private var now by mutableStateOf(kept.get<T>(key) ?: start)
+        override fun getValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>): T = now
+        override fun setValue(thisRef: Any?, property: kotlin.reflect.KProperty<*>, value: T) { now = value; kept[key] = value }
+    }
+    // Where the app is and what it is in the middle of. It lives here, not in the screen: turning the phone builds a new
+    // screen, and work that was still running went on changing the old one (a finished ID card was then taken for its
+    // front side, and removed).
+    var route by Kept("route", "library")
+    var bookId by Kept<String?>("bookId", null)
+    var pageId by Kept<String?>("pageId", null)
+    // A new scan stays a draft until the user saves it; leaving a draft deletes it after confirmation.
+    var draft by Kept<String?>("draft", null)
+    var ocrText by Kept("ocrText", "")
+    var ocrMode by Kept("ocrMode", false)
+    var ocrBack by Kept("ocrBack", "editor")
+    // ID card tool: the camera asks for the front, then the back, and both become one A4 page.
+    var idCard by Kept("idCard", false)
+    // Retake: the page the next capture replaces.
+    var retakeId by Kept<String?>("retakeId", null)
+    // Scan modes from the Tools tab: book (split into two pages), whiteboard, slides, timestamp camera.
+    var scanMode by Kept<String?>("scanMode", null)
+    // Business card and receipt (1.3.4): read once the captured page is saved, then shown to check.
+    var reading by Kept<String?>("reading", null)
+    var contact by mutableStateOf<BusinessCard.Contact?>(null)
+    var receipt by mutableStateOf<Receipt.Summary?>(null)
+    // The tool the editor opens with: the filters for a new scan, nothing for a saved page, or a Tools-tab tool.
+    var editorStart by Kept<String?>("editorStart", null)
+    // Counting (1.3.5): the photo being counted (kept to be saved unchanged) and an upright copy to count on.
+    var countPicture by mutableStateOf<Bitmap?>(null)
+    var countSource by Kept<String?>("countSource", null)
+    // The PDF being saved. Its password is held only in memory until the file is written; [pdfProtected] remembers that there was one.
+    var pdfSize by Kept("pdfSize", DocumentOutput.PdfSize.ORIGINAL)
+    var pdfPages by Kept<ArrayList<String>?>("pdfPages", null)
+    var pdfProtected by Kept("pdfProtected", false)
+    var pdfPassword by mutableStateOf<String?>(null)
+    /** Unfinished work in the full-screen tools ([rememberHeld]). */
+    val held = HashMap<String, Any>()
+    /** The camera goes back to adding ordinary pages: no card side, retake or mode is waiting for the next photo. */
+    fun endCapture() { idCard = false; retakeId = null; scanMode = null; ocrMode = false }
+
+
     val library = store.dao.library().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val trash = store.dao.library(true).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     var busy by mutableStateOf(false); private set
@@ -150,7 +196,7 @@ class ScanViewModel(val store: ScanStore) : ViewModel() {
             val current = store.dao.page(id) ?: return
             val now = current.edit()
             if (now.frame != seen || now.edges.isNotEmpty() || now.flatten.isNotEmpty()) return
-            val refined = now.copy(frame = frame, edges = cropped.edges, flatten = flatten?.toList().orEmpty())
+            val refined = now.recropped(frame, current.width, current.height).copy(edges = cropped.edges, flatten = flatten?.toList().orEmpty())
             if (refined != now) store.save(current, refined)
             step(R.string.timing_save)
         } catch (e: CancellationException) { throw e }
@@ -196,38 +242,21 @@ fun PagePicture(store: ScanStore, page: Sheet, modifier: Modifier = Modifier, re
 @Composable
 fun ScanApp(store: ScanStore) {
     val context = LocalContext.current
-    val vm: ScanViewModel = viewModel(factory = object : ViewModelProvider.Factory {
-        @Suppress("UNCHECKED_CAST") override fun <T : ViewModel> create(modelClass: Class<T>): T = ScanViewModel(store) as T
-    })
-    var route by rememberSaveable { mutableStateOf("library") }
-    var bookId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pageId by rememberSaveable { mutableStateOf<String?>(null) }
-    var ocrText by rememberSaveable { mutableStateOf("") }
+    val vm: ScanViewModel = viewModel(factory = viewModelFactory { initializer { ScanViewModel(store, createSavedStateHandle()) } })
+    var route by vm::route; var bookId by vm::bookId; var pageId by vm::pageId
+    var ocrText by vm::ocrText
     var ocrLanguage by rememberSaveable { mutableStateOf("heb") }
-    // A new scan stays a draft until the user saves it; leaving a draft deletes it after confirmation.
-    var draft by rememberSaveable { mutableStateOf<String?>(null) }
-    var ocrMode by rememberSaveable { mutableStateOf(false) }
-    // ID card tool: the camera asks for the front, then the back, and both become one A4 page.
-    var idCard by rememberSaveable { mutableStateOf(false) }
+    var draft by vm::draft; var ocrMode by vm::ocrMode; var idCard by vm::idCard
+    // The open document is the unsaved scan.
+    val drafting = draft != null && draft == bookId
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var importBook by rememberSaveable { mutableStateOf<String?>(null) }
     // A Tools-tab action waiting for the user to pick its document, and the tool the document screen should open.
     var pickFor by rememberSaveable { mutableStateOf<String?>(null) }
     var documentTool by rememberSaveable { mutableStateOf<String?>(null) }
-    // The tool the editor opens with: the filters for a new scan, nothing for a saved page, or a Tools-tab tool.
-    var editorStart by rememberSaveable { mutableStateOf<String?>(null) }
-    // Retake: the page the next capture replaces.
-    var retakeId by rememberSaveable { mutableStateOf<String?>(null) }
-    // Scan modes from the Tools tab: book (split into two pages), whiteboard, slides, timestamp camera.
-    var scanMode by rememberSaveable { mutableStateOf<String?>(null) }
-    // Counting (1.3.5): the photo being counted (kept to be saved unchanged) and an upright copy to count on.
-    var countPicture by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var countSource by rememberSaveable { mutableStateOf<String?>(null) }
-    // Business card and receipt (1.3.4): read once the captured page is saved, then shown to check.
-    var reading by rememberSaveable { mutableStateOf<String?>(null) }
-    var contact by remember { mutableStateOf<BusinessCard.Contact?>(null) }
-    var receipt by remember { mutableStateOf<Receipt.Summary?>(null) }
-    var ocrBack by rememberSaveable { mutableStateOf("editor") }
+    var editorStart by vm::editorStart; var retakeId by vm::retakeId; var scanMode by vm::scanMode
+    var countPicture by vm::countPicture; var countSource by vm::countSource
+    var reading by vm::reading; var contact by vm::contact; var receipt by vm::receipt; var ocrBack by vm::ocrBack
     var merging by rememberSaveable { mutableStateOf(false) }
     // Signing one page from the page view.
     var signPage by rememberSaveable { mutableStateOf<String?>(null) }
@@ -252,7 +281,7 @@ fun ScanApp(store: ScanStore) {
     var settingCode by rememberSaveable { mutableStateOf<String?>(null) }
     var pdfSettingsOpen by rememberSaveable { mutableStateOf(false) }
     /** Runs [action] for a locked document only after its code is entered (once per use of the app). */
-    fun guarded(id: String, action: () -> Unit) { if (lock.isOpen(id)) action() else unlocking = id to action }
+    fun guarded(id: String, action: () -> Unit) { draft = null /* chosen from the library: an ordinary document by now */; if (lock.isOpen(id)) action() else unlocking = id to action }
     // Locked documents close again when the app has been in the background for five minutes.
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -283,21 +312,24 @@ fun ScanApp(store: ScanStore) {
         if (uris.isNotEmpty()) vm.perform(R.string.imported) {
             val target = importBook ?: store.create(defaultTitle()).id.also { folderStore.move(listOf(it), libraryFolder) }
             if (target == draft) draft = null
+            // What the camera was waiting for (a card's other side, a retake, a long scan's parts) ends with the import:
+            // kept, the next photo anywhere would be taken for it and replace pages of another document.
+            vm.endCapture(); reading = null
             bookId = target; route = "document"
             val marks = MarkSettings(context)
             for (uri in uris) {
                 val added = if (context.contentResolver.getType(uri) == "application/pdf") store.importPdf(target, uri) else listOf(store.import(target, uri))
-                if (marks.active) added.forEach { store.save(it, marks.applyTo(it.edit())) }
+                // Read again: page numbers changed on every page while the later ones were added.
+                if (marks.active) added.forEach { page -> store.dao.page(page.id)?.let { store.save(it, marks.applyTo(it.edit())) } }
             }
         }
     }
-    var pdfSize by rememberSaveable { mutableStateOf(DocumentOutput.PdfSize.ORIGINAL) }
-    var pdfPages by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    // Held only in memory until the file is written; never saved.
-    var pdfPassword by remember { mutableStateOf<String?>(null) }
+    var pdfSize by vm::pdfSize; var pdfPages by vm::pdfPages; var pdfPassword by vm::pdfPassword; var pdfProtected by vm::pdfProtected
     val pdfSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { uri ->
-        val id = bookId; val size = pdfSize; val only = pdfPages?.toSet(); val password = pdfPassword; pdfSize = DocumentOutput.PdfSize.ORIGINAL; pdfPages = null; pdfPassword = null
-        if (uri != null && id != null) vm.perform(if (password != null) R.string.protected_pdf_saved else R.string.pdf_saved) {
+        val id = bookId; val size = pdfSize; val only = pdfPages?.toSet(); val password = pdfPassword; val protect = pdfProtected; pdfProtected = false; pdfSize = DocumentOutput.PdfSize.ORIGINAL; pdfPages = null; pdfPassword = null
+        if (uri != null && id != null) vm.perform(if (protect) R.string.protected_pdf_saved else R.string.pdf_saved) {
+            // Android closed the app while the place for the file was chosen: never a file without the password that was asked for.
+            if (protect && password == null) throw UserMessage(R.string.pdf_password_lost)
             val output = DocumentOutput(context, store)
             val file = if (password != null) output.protectedPdf(id, password, size, only) else output.pdf(id, size, only)
             try { withContext(Dispatchers.IO) { requireNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { out -> file.inputStream().use { it.copyTo(out) } } } }
@@ -359,12 +391,15 @@ fun ScanApp(store: ScanStore) {
             val bytes=withContext(Dispatchers.IO) { requireNotNull(context.contentResolver.openInputStream(uri)).use { input ->
                 // Up to 4 MB of text (about 2,000 pages).
                 val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(65536);var total=0
-                while(true) { val n=input.read(buffer); if(n<0) break; total+=n; require(total<=4*1024*1024) { "Text file too large" }; out.write(buffer,0,n) }
+                while(true) { val n=input.read(buffer); if(n<0) break; total+=n; if(total>4*1024*1024) throw UserMessage(R.string.text_too_long); out.write(buffer,0,n) }
                 out.toByteArray() } }
             val name=runCatching { context.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),null,null,null)?.use { c -> if(c.moveToFirst()) c.getString(0) else null } }.getOrNull()
                 ?.substringBeforeLast('.')?.takeIf { it.isNotBlank() } ?: defaultTitle()
             val book=store.create(name.take(100)).id; folderStore.move(listOf(book),libraryFolder)
-            store.textPages(book,com.docscan.rebuild.export.TextPages.decode(bytes)); bookId=book; route="document"
+            // A file that is refused leaves no empty document behind.
+            try { store.textPages(book,com.docscan.rebuild.export.TextPages.decode(bytes)) }
+            catch(e: UserMessage) { if(store.dao.snapshot(book).isEmpty()) store.discard(book); throw e }
+            bookId=book; route="document"
         }
     }
     val countPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -455,6 +490,17 @@ fun ScanApp(store: ScanStore) {
         }
     }
     fun openEditor(page: Sheet, start: String? = null) { pageId = page.id; editorStart = start; route = "editor" }
+    /** The camera again, for the page that the next photo replaces. */
+    fun retake(id: String) { vm.endCapture(); retakeId = id; pageId = id; route = "camera" }
+    /** [recipe] as it is saved: curved edges and straightening are measured on the crop, so a new crop measures them again. */
+    suspend fun measured(page: Sheet, recipe: EditRecipe): EditRecipe {
+        // Not under hidden or erased areas: straightening would move the page beneath them after the user last looked.
+        if (recipe.frame == page.edit().frame || recipe.hides.isNotEmpty() || recipe.erase.isNotEmpty()) return recipe
+        val edged = if (recipe.edges.isNotEmpty())
+            recipe.copy(edges = withContext(Dispatchers.Default) { runCatching { ImagePipeline.pageEdges(store.source(page), recipe.frame) }.getOrNull() }?.values.orEmpty()) else recipe
+        return if (edged.flatten.isNotEmpty())
+            edged.copy(flatten = withContext(Dispatchers.Default) { runCatching { PageFlattener.estimate(store.source(page), edged) }.getOrNull() }?.toList().orEmpty()) else edged
+    }
     fun deletePage(page: Sheet, then: () -> Unit = {}) { vm.perform(R.string.page_deleted) { store.deletePage(page); then() } }
     fun rotatePage(page: Sheet) {
         vm.perform { val r = page.edit(); store.save(page, r.turnedBy(3, CropGeometry.dimensions(r.frame, page.width, page.height, r.outputAspect).rotated(r.turns).aspect)) }
@@ -480,7 +526,7 @@ fun ScanApp(store: ScanStore) {
     }
     /** After a spread is split, each page measures its own curved edges and text-line straightening on its own crop. */
     suspend fun straightenHalves(page: Sheet) {
-        store.dao.snapshot(page.notebookId).filter { it.source == page.source }.forEach { half ->
+        store.dao.snapshot(page.notebookId).filter { it.source == page.source && it.edit().hides.isEmpty() && it.edit().erase.isEmpty() }.forEach { half ->
             val curved = withContext(Dispatchers.Default) { runCatching { ImagePipeline.pageEdges(store.source(half), half.edit().frame) }.getOrNull() }
             val edged = half.edit().copy(edges = curved?.values.orEmpty())
             val coef = withContext(Dispatchers.Default) { runCatching { PageFlattener.estimate(store.source(half), edged) }.getOrNull() }
@@ -508,15 +554,18 @@ fun ScanApp(store: ScanStore) {
             else -> page
         }
     }
-    fun startScan(recognize: Boolean = false, card: Boolean = false, mode: String? = null) { vm.perform { val created = store.create(if (card) context.getString(R.string.id_card) else defaultTitle()).id; folderStore.move(listOf(created), libraryFolder); bookId = created; draft = created; ocrMode = recognize; idCard = card; scanMode = mode; editorStart = "filters"; route = "camera" } }
-    fun discardDraft() { val id = draft ?: return; confirmDiscard = false; vm.perform { store.discard(id); draft = null; ocrMode = false; idCard = false; scanMode = null; bookId = null; pageId = null; route = "library" } }
+    fun startScan(recognize: Boolean = false, card: Boolean = false, mode: String? = null) { vm.perform { vm.endCapture(); reading = null; val created = store.create(if (card) context.getString(R.string.id_card) else defaultTitle()).id; folderStore.move(listOf(created), libraryFolder); bookId = created; draft = created; ocrMode = recognize; idCard = card; scanMode = mode; editorStart = "filters"; route = "camera" } }
+    suspend fun dropDraft(id: String) { store.discard(id); draft = null; vm.endCapture(); reading = null; bookId = null; pageId = null; route = "library" }
+    fun discardDraft() { val id = draft ?: return; confirmDiscard = false; vm.perform { dropDraft(id) } }
     /** Leaving an unsaved scan: nothing captured is removed silently; captured pages need confirmation. */
-    fun leaveDraft() { if (pages.isEmpty()) discardDraft() else confirmDiscard = true }
+    fun leaveDraft() { val id = draft ?: return
+        // An empty list may only mean that the pages are still loading, so the pages themselves are asked.
+        if (pages.isNotEmpty()) confirmDiscard = true else vm.perform { if (store.dao.snapshot(id).isEmpty()) dropDraft(id) else confirmDiscard = true } }
     fun recognize(id: String) { vm.perform { val page = requireNotNull(store.dao.page(id)); ocrText = OfflineOcr(store).recognize(page, ocrLanguage) } }
     BackHandler(route != "library" || vm.busy) {
         if (vm.busy) return@BackHandler
         if (retakeId != null && route == "camera") { retakeId = null; route = "editor" }
-        else if (draft != null && (route == "editor" || route == "review" || route == "camera" || route == "document")) leaveDraft()
+        else if (drafting && (route == "editor" || route == "review" || route == "camera" || route == "document")) leaveDraft()
         else route = if (route == "ocr") ocrBack else if (route == "editor" || route == "review" || route == "camera" || route == "page" || route == "watermark") "document" else "library"
     }
     if (confirmDiscard) AlertDialog(onDismissRequest = { confirmDiscard = false },
@@ -559,8 +608,10 @@ fun ScanApp(store: ScanStore) {
     unlocking?.let { (id, action) ->
         PinDialog(R.string.lock_enter, confirm = false, onDismiss = { unlocking = null }, check = { lock.check(it) }) { lock.opened(id); unlocking = null; action() }
     }
-    contact?.let { found -> ContactDialog(found, onDismiss = { contact = null }) }
-    receipt?.let { found ->
+    // A locked document reached without its code (the app was restored or left for a while) asks for it first.
+    val gate = bookId?.takeIf { lockChanges >= 0 && route in setOf("document", "page", "editor", "review", "watermark", "ocr", "camera") && !drafting && !lock.isOpen(it) }
+    contact?.takeIf { gate == null }?.let { found -> ContactDialog(found, onDismiss = { contact = null }) }
+    receipt?.takeIf { gate == null }?.let { found ->
         ReceiptDialog(found, onDismiss = { receipt = null }) { name ->
             receipt = null
             bookId?.let { id -> vm.perform(R.string.saved) {
@@ -579,8 +630,6 @@ fun ScanApp(store: ScanStore) {
         PinDialog(R.string.lock_new_code, confirm = true, onDismiss = { settingCode = null }) { code -> lock.setCode(code); lock.setLocked(id, true); lock.opened(id); settingCode = null }
     }
     if (pdfSettingsOpen) PdfSettingsDialog(onDismiss = { pdfSettingsOpen = false })
-    // A locked document reached without its code (the app was restored or left for a while) asks for it first.
-    val gate = bookId?.takeIf { lockChanges >= 0 && route in setOf("document", "page", "editor", "review", "watermark") && draft == null && !lock.isOpen(it) }
     if (gate != null && unlocking == null) PinDialog(R.string.lock_enter, confirm = false, onDismiss = { route = "library" }, check = { lock.check(it) }) { lock.opened(gate) }
     if (merging) MergeDialog(books.filter { it.pageCount > 0 && lock.isOpen(it.book.id) }, onDismiss = { merging = false }) { ids ->
         merging = false
@@ -591,7 +640,7 @@ fun ScanApp(store: ScanStore) {
             bookId = merged.id; route = "document"
         }
     }
-    signPage?.let { id ->
+    signPage?.takeIf { gate == null }?.let { id ->
         val mark = signMark
         if (mark == null) SignatureChooser(onChosen = { signMark = it }, onDismiss = { signPage = null })
         else SignaturePlacer(store, pages, mark, onApply = { page, placed -> signPage = null; signMark = null
@@ -599,6 +648,9 @@ fun ScanApp(store: ScanStore) {
             onRemoveAll = { page -> signPage = null; signMark = null; vm.perform(R.string.saved) { val current = requireNotNull(store.dao.page(page.id)); store.save(current, current.edit().copy(signatures = emptyList())) } },
             onDismiss = { signPage = null; signMark = null }, startIndex = pages.indexOfFirst { it.id == id }.coerceAtLeast(0))
     }
+    // Unfinished tool work belongs to the screen it was made on.
+    LaunchedEffect(route) { if (route !in setOf("editor", "review", "count", "watermark")) vm.held.clear() }
+    CompositionLocalProvider(LocalHeld provides vm.held) {
     ScannerScreenTheme(dark = route == "camera" || route == "editor" || route == "review" || route == "watermark") {
     Box(Modifier.fillMaxSize()) {
         when (route) {
@@ -703,14 +755,8 @@ fun ScanApp(store: ScanStore) {
                 })
             }
             "editor", "review" -> pages.firstOrNull { it.id == pageId }?.let { page ->
-                PageEditor(store, page, vm.busy, snack = snack, onBack = { if (draft != null) leaveDraft() else route = "document" }, onSave = { recipe -> editorStart = null; vm.perform(R.string.saved) {
-                    // Curved edges and straightening are measured on the crop; a new crop measures them again.
-                    val moved = recipe.frame != page.edit().frame
-                    val edged = if (moved && recipe.edges.isNotEmpty())
-                        recipe.copy(edges = withContext(Dispatchers.Default) { runCatching { ImagePipeline.pageEdges(store.source(page), recipe.frame) }.getOrNull() }?.values.orEmpty()) else recipe
-                    val fresh = if (edged.flatten.isNotEmpty() && moved)
-                        edged.copy(flatten = withContext(Dispatchers.Default) { runCatching { PageFlattener.estimate(store.source(page), edged) }.getOrNull() }?.toList().orEmpty()) else edged
-                    store.save(page, fresh); draft = null; route = "document"
+                PageEditor(store, page, vm.busy, snack = snack, onBack = { if (drafting) leaveDraft() else route = "document" }, onSave = { recipe -> editorStart = null; vm.perform(R.string.saved) {
+                    store.save(page, measured(page, recipe)); draft = null; route = "document"
                     reading?.let { kind ->
                         reading = null
                         val text = OfflineOcr(store).recognize(requireNotNull(store.dao.page(page.id)), "heb+eng")
@@ -719,17 +765,17 @@ fun ScanApp(store: ScanStore) {
                     onExportImage = { recipe -> imagePage = page.id; imageRecipe = RecipeCodec.encode(recipe); imageSaver.launch("scan-${page.position + 1}.jpg") },
                     onGallery = { recipe -> requestGallery(page, recipe) },
                     onOriginal = { val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(page.mime) ?: "img"; sourceSaver.launch("original-${page.position + 1}.$extension") },
-                    title = currentTitle, pageIndex = pages.indexOfFirst { it.id == page.id }, pageCount = pages.size, saveOnBack = route == "review" && draft == null,
-                    onNavigate = { index, recipe -> pages.getOrNull(index)?.let { target -> vm.perform { store.save(page, recipe); pageId = target.id } } },
+                    title = currentTitle, pageIndex = pages.indexOfFirst { it.id == page.id }, pageCount = pages.size, saveOnBack = route == "review" && !drafting,
+                    onNavigate = { index, recipe -> pages.getOrNull(index)?.let { target -> vm.perform { store.save(page, measured(page, recipe)); pageId = target.id } } },
                     onRename = { title -> bookId?.let { id -> vm.perform { store.dao.rename(id, title.trim().take(100)) } } },
-                    onAddPages = { recipe -> vm.perform { store.save(page, recipe); editorStart = "filters"; route = "camera" } },
+                    onAddPages = { recipe -> vm.perform { store.save(page, measured(page, recipe)); vm.endCapture(); editorStart = "filters"; route = "camera" } },
                     startTool = editorStart ?: if (route == "review") "filters" else null, language = ocrLanguage,
                     onDelete = { deletePage(page) { pageId = null; route = "document" } },
-                    onRetake = { retakeId = page.id; route = "camera" },
+                    onRetake = { recipe -> vm.perform { store.save(page, measured(page, recipe)); retake(page.id) } },
                     onWatermarkAll = { recipe -> watermarkAll(recipe) }, onHeader = { choice -> applyHeader(choice) },
                     onSplit = { recipe,position,rightFirst -> vm.perform(R.string.book_split_saved) {pageId=store.split(page,recipe,position,rightFirst).id;straightenHalves(page);draft=null;route="document"} },
                     onOcr = { recipe -> vm.perform {
-                        store.save(page,recipe);val current=requireNotNull(store.dao.page(page.id))
+                        store.save(page,measured(page,recipe));val current=requireNotNull(store.dao.page(page.id))
                         ocrText=if(current.ocrRecipe==current.recipe)current.ocrText.orEmpty() else "";ocrBack="editor";route="ocr"
                         // Opening text recognition recognizes at once; a saved result for this exact edit is reused.
                         if(ocrText.isEmpty())ocrText=OfflineOcr(store).recognize(current,ocrLanguage)
@@ -743,12 +789,12 @@ fun ScanApp(store: ScanStore) {
                 onDelete = { p -> deletePage(p) { if (pages.size <= 1) route = "document" } },
                 onRotate = { p -> rotatePage(p) }, onGallery = { p -> requestGallery(p, p.edit()) },
                 onSaveImage = { p -> imagePage = p.id; imageRecipe = p.recipe; imageSaver.launch("scan-${p.position + 1}.jpg") },
-                onRetake = { p -> retakeId = p.id; pageId = p.id; route = "camera" },
+                onRetake = { p -> retake(p.id) },
                 onOriginal = { p -> pageId = p.id; val extension = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(p.mime) ?: "img"; sourceSaver.launch("original-${p.position + 1}.$extension") })
             "watermark" -> pages.firstOrNull()?.let { first ->
                 WatermarkTool(store, first, first.edit(), offerAllPages = false, onDone = { recipe, _ -> watermarkAll(recipe); route = "document" }, onCancel = { route = "document" })
             } ?: Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            "document" -> DocumentScreen(store, currentTitle, pages, onBack = { route = "library" }, onEdit = { openEditor(it) },
+            "document" -> DocumentScreen(store, currentTitle, pages, onBack = { if (drafting) leaveDraft() else route = "library" }, onEdit = { openEditor(it) },
                 onOpen = { pageId = it.id; route = "page" }, onPageTool = { tool -> pages.firstOrNull()?.let { openEditor(it, tool) } },
                 onDeletePages = { ids -> vm.perform(R.string.page_deleted) { ids.forEach { id -> store.dao.page(id)?.let { store.deletePage(it) } } } },
                 onEraseColor = { bookId?.let(::toggleColourMarks) }, onEmail = { emailPdf() },
@@ -765,11 +811,11 @@ fun ScanApp(store: ScanStore) {
                 onWatermark = { route = "watermark" }, onHeader = { choice -> applyHeader(choice) },
                 onStamp = { add -> val now = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date()); val marks = MarkSettings(context)
                     markPages { it.copy(stamp = if (add) now else null, stampPlace = marks.stampPlace, noteColor = if (it.footer != null) it.noteColor else marks.noteColor) } },
-                onExtract = { ids -> pdfPages = ids.toList(); pdfSaver.launch(fileName(currentTitle, "pdf")) },
+                onExtract = { ids -> pdfPages = ArrayList(ids); pdfSaver.launch(fileName(currentTitle, "pdf")) },
                 startTool = documentTool, onToolStarted = { documentTool = null },
-                onCamera = { editorStart = "filters"; route = "camera" }, onImport = { importBook = bookId; importer.launch(arrayOf("image/*", "application/pdf")) },
+                onCamera = { vm.endCapture(); reading = null; editorStart = "filters"; route = "camera" }, onImport = { importBook = bookId; importer.launch(arrayOf("image/*", "application/pdf")) },
                 onPdf = { size -> pdfSize = size; pdfSaver.launch(fileName(currentTitle, "pdf")) },
-                onProtectedPdf = { password -> pdfPassword = password; pdfSaver.launch(fileName(currentTitle, "pdf")) },
+                onProtectedPdf = { password -> pdfPassword = password; pdfProtected = true; pdfSaver.launch(fileName(currentTitle, "pdf")) },
                 onSign = { page, mark -> vm.perform(R.string.saved) {
                     val current = requireNotNull(store.dao.page(page.id)); val recipe = current.edit()
                     store.save(current, recipe.copy(signatures = if (mark == null) emptyList() else recipe.signatures + mark))
@@ -784,10 +830,13 @@ fun ScanApp(store: ScanStore) {
                     "radar" -> route = "radar"; "count" -> countPicker.launch("image/*")
                     "bizcard", "receipt" -> startScan(mode = tool); "longscan" -> startScan(mode = "long")
                     "import" -> { importBook = null; importer.launch(arrayOf("image/*", "application/pdf")) }; else -> pickFor = tool } }, onImport = { importBook = null; importer.launch(arrayOf("image/*", "application/pdf")) },
-                onOpen = { id -> guarded(id) { bookId = id; route = "document" } }, tags = tagMap, locked = remember(lockChanges, folderChanges, books) { lock.lockedDocuments(books.map { it.book.id }) },
+                onOpen = { id -> guarded(id) { bookId = id; route = "document" } }, tags = tagMap, locked = remember(lockChanges, folderChanges, books, trash) { lock.lockedDocuments((books + trash).map { it.book.id }) },
                 folders = folderList, placement = placement, lockedFolders = lockedFolders,
                 folderActions = FolderActions(create = { name, parent -> folderStore.create(name, parent) }, rename = { id, name -> folderStore.rename(id, name) },
-                    delete = { id -> lock.setFolderLocked(id, false); folderStore.delete(id) }, move = { ids, target -> folderStore.move(ids, target) },
+                    // Taking documents out of a locked folder, or the folder away from around them, needs its code like opening it.
+                    delete = { id -> val remove = { lock.setFolderLocked(id, false); folderStore.delete(id) }; if (lock.folderOpen(id)) remove() else unlockingFolder = id to remove },
+                    move = { ids, target -> val shut = ids.mapNotNull { folderStore.folderOf(it) }.firstOrNull { !lock.folderOpen(it) }
+                        if (shut == null) folderStore.move(ids, target) else unlockingFolder = shut to { folderStore.move(ids, target) } },
                     // Unlocking a folder needs its code unless it is open; locking needs a code to be set first.
                     toggleLock = { id -> when { id in lock.lockedFolders() -> if (lock.folderOpen(id)) lock.setFolderLocked(id, false) else unlockingFolder = id to { lock.setFolderLocked(id, false) }
                         lock.hasCode -> { lock.setFolderLocked(id, true); lock.openedFolder(id) }; else -> settingFolderCode = id } },
@@ -798,6 +847,8 @@ fun ScanApp(store: ScanStore) {
                     pdfSaver.launch("${title.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_")}.pdf")
                 } }, onTrash = { ids, restore -> vm.perform(if (restore) R.string.restored else R.string.moved_to_trash) { store.trash(ids, restore) } }, snack = snack, onDeleteForever = { ids -> vm.perform(R.string.deleted_forever) { store.deleteForever(ids) } }, onBackup={backupSaver.launch("DocScan-backup.zip")},onRestoreBackup={backupLoader.launch(arrayOf("application/zip","application/octet-stream"))})
         }
+        // Until the code is entered nothing of a locked document is seen around the question.
+        if (gate != null) Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).clickable(enabled = true, onClick = {}).testTag("locked-cover"))
         // A downloaded update asks to be installed on whatever screen is open.
         UpdateReadyDialog()
         if (vm.busy) {
@@ -808,5 +859,6 @@ fun ScanApp(store: ScanStore) {
             }
         }
     }
+}
 }
 }

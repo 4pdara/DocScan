@@ -5,7 +5,6 @@ import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -117,13 +116,16 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
      * A PDF that opens only with [password] (AES-256, PDF standard security revision 6). Pages are laid out as in
      * [pdf], each page's image stored as JPEG at quality 95.
      */
-    suspend fun protectedPdf(bookId: String, password: String, size: PdfSize = PdfSize.ORIGINAL, pageIds: Set<String>? = null, layout: PdfLayout = com.docscan.rebuild.data.PdfSettings(context).layout): File = withContext(Dispatchers.IO) {
+    suspend fun protectedPdf(bookId: String, password: String, size: PdfSize = PdfSize.ORIGINAL, pageIds: Set<String>? = null, layout: PdfLayout = com.docscan.rebuild.data.PdfSettings(context).layout): File =
+        writePdf(bookId, password, size, pageIds, layout)
+
+    private suspend fun writePdf(bookId: String, password: String?, size: PdfSize, pageIds: Set<String>?, layout: PdfLayout): File = withContext(Dispatchers.IO) {
         val pages = store.dao.snapshot(bookId).filter { pageIds == null || it.id in pageIds }; require(pages.isNotEmpty())
         val target = File(File(context.cacheDir, "exports").apply { mkdirs() }, "${UUID.randomUUID()}.pdf")
         val scope = coroutineContext
         try {
             FileOutputStream(target).use { out ->
-                ProtectedPdf.write(object : ProtectedPdf.Pages {
+                val source = object : ProtectedPdf.Pages {
                     override fun count() = pages.size
                     override fun page(index: Int): ProtectedPdf.Page {
                         scope.ensureActive()
@@ -134,7 +136,8 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
                             return ProtectedPdf.Page(jpeg, bitmap.width, bitmap.height, at.pageWidth, at.pageHeight, at.x, at.y, at.width, at.height)
                         } finally { bitmap.recycle() }
                     }
-                }, password, out)
+                }
+                if (password != null) ProtectedPdf.write(source, password, out) else ProtectedPdf.writeOpen(source, out)
                 out.fd.sync()
             }
             target
@@ -169,7 +172,9 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
     fun excel(pageWords: List<List<OcrWord>>, sheetName: (Int) -> String): File {
         val target = File(File(context.cacheDir, "exports").apply { mkdirs() }, "${UUID.randomUUID()}.xlsx")
         val all = pageWords.flatten()
-        val hebrew = all.count { w -> w.text.any { it in '\u0590'..'\u05FF' } } * 2 >= all.size && all.isNotEmpty()
+        // By the letters: a Hebrew invoice is mostly numbers, which have no direction of their own.
+        val letters = all.sumOf { w -> w.text.count(Char::isLetter) }
+        val hebrew = letters > 0 && all.sumOf { w -> w.text.count { it in '\u05D0'..'\u05EA' } } * 2 >= letters
         try {
             FileOutputStream(target).use { out ->
                 OfficeFiles.xlsx(pageWords.indices.map(sheetName), pageWords.map { TableLayout.rows(it, hebrew) }, hebrew, out)
@@ -179,28 +184,12 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
         } catch (failure: Throwable) { target.delete(); throw failure }
     }
 
-    /** Pages follow [layout] (page size, orientation, margins; by default the user's PDF settings). */
-    suspend fun pdf(bookId: String, size: PdfSize = PdfSize.ORIGINAL, pageIds: Set<String>? = null, layout: PdfLayout = com.docscan.rebuild.data.PdfSettings(context).layout): File = withContext(Dispatchers.IO) {
-        val pages = store.dao.snapshot(bookId).filter { pageIds == null || it.id in pageIds }; require(pages.isNotEmpty())
-        val target = File(File(context.cacheDir, "exports").apply { mkdirs() }, "${UUID.randomUUID()}.pdf")
-        val document = PdfDocument()
-        try {
-            pages.forEachIndexed { index, sheet ->
-                coroutineContext.ensureActive()
-                val bitmap = pdfBitmap(sheet, size)
-                try {
-                    val at = layout.place(bitmap.width, bitmap.height)
-                    val page = document.startPage(PdfDocument.PageInfo.Builder(at.pageWidth.roundToInt().coerceAtLeast(1), at.pageHeight.roundToInt().coerceAtLeast(1), index + 1).create())
-                    if (at.x > 0 || at.y > 0) page.canvas.drawColor(android.graphics.Color.WHITE)
-                    page.canvas.drawBitmap(bitmap, null, RectF(at.x.toFloat(), at.top.toFloat(), (at.x + at.width).toFloat(), (at.top + at.height).toFloat()), Paint(Paint.FILTER_BITMAP_FLAG))
-                    document.finishPage(page)
-                } finally { bitmap.recycle() }
-            }
-            FileOutputStream(target).use { document.writeTo(it); it.fd.sync() }
-            target
-        } catch (failure: Throwable) { target.delete(); throw failure }
-        finally { document.close() }
-    }
+    /**
+     * Pages follow [layout] (page size, orientation, margins; by default the user's PDF settings). Written page by page:
+     * Android's own PDF writer keeps every page's pixels in memory until the end, about 50 MB for each photographed page.
+     */
+    suspend fun pdf(bookId: String, size: PdfSize = PdfSize.ORIGINAL, pageIds: Set<String>? = null, layout: PdfLayout = com.docscan.rebuild.data.PdfSettings(context).layout): File =
+        writePdf(bookId, null, size, pageIds, layout)
 
     /**
      * The whole document as one tall JPEG, pages one under the other at a common width. The width keeps the image
@@ -211,7 +200,7 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
         val target = File(File(context.cacheDir, "exports").apply { mkdirs() }, "${UUID.randomUUID()}.jpg")
         val sizes = pages.map { sheet ->
             val recipe = sheet.edit()
-            com.docscan.rebuild.model.CropGeometry.dimensions(recipe.frame, sheet.width, sheet.height, recipe.outputAspect).rotated(recipe.turns)
+            com.docscan.rebuild.model.CropGeometry.dimensions(recipe.frame, sheet.width, sheet.height, recipe.outputAspect, ImagePipeline.focal(store.source(sheet))).rotated(recipe.turns)
         }
         val heightPerWidth = sizes.sumOf { it.height.toDouble() / it.width }
         val width = minOf(2000.0, kotlin.math.sqrt(16_000_000.0 / heightPerWidth)).roundToInt().coerceAtLeast(1)
@@ -246,7 +235,7 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
             text.lines().forEachIndexed { line, content ->
                 val rtl = content.any { it in '\u0590'..'\u05FF' }
                 val pageBreak = if (index > 0 && line == 0) "<w:r><w:br w:type=\"page\"/></w:r>" else ""
-                val props = if (rtl) "<w:pPr><w:bidi/><w:jc w:val=\"right\"/></w:pPr>" else ""
+                val props = if (rtl) "<w:pPr><w:bidi/></w:pPr>" else ""
                 val run = if (rtl) "<w:r><w:rPr><w:rtl/></w:rPr><w:t xml:space=\"preserve\">${xml(content)}</w:t></w:r>" else "<w:r><w:t xml:space=\"preserve\">${xml(content)}</w:t></w:r>"
                 body.append("<w:p>").append(props).append(pageBreak).append(run).append("</w:p>")
             }

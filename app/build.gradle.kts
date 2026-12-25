@@ -58,12 +58,12 @@ android {
         }
         minSdk = 26
         targetSdk = 36
-        versionCode = 45
+        versionCode = 46
         versionName = when {
-            phoneRelease -> "1.4.3"
-            universalPreview -> "1.4.3-universal-preview"
-            camScannerNative -> "1.4.3-native-preview"
-            else -> "1.4.3-preview"
+            phoneRelease -> "1.4.4"
+            universalPreview -> "1.4.4-universal-preview"
+            camScannerNative -> "1.4.4-native-preview"
+            else -> "1.4.4-preview"
         }
         testInstrumentationRunner = "com.docscan.rebuild.LocaleTestRunner"
         ndk {

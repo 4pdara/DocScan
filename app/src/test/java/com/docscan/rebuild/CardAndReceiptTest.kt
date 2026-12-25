@@ -33,6 +33,21 @@ class CardAndReceiptTest {
         assertTrue(BusinessCard.parse("").empty)
     }
 
+    @Test fun namesWithAnHonorificAndLettersThatLookLikeATitle() {
+        assertEquals("עו\"ד ישראל כהן", BusinessCard.parse("עו\"ד ישראל כהן\nדיני משפחה וירושה בישראל ובחוץ לארץ\n03-6123456").name)
+        assertEquals("ד\"ר דנה לוי", BusinessCard.parse("ד\"ר דנה לוי\nרופאת ילדים\n052-1234567").name)
+        val lawyer = BusinessCard.parse("ישראל כהן\nעו\"ד דיני משפחה\n03-6123456"); assertEquals("ישראל כהן", lawyer.name); assertEquals("עו\"ד דיני משפחה", lawyer.title)
+        val victor = BusinessCard.parse("Victor Cohen\nCTO\nvictor@example.com"); assertEquals("Victor Cohen", victor.name); assertEquals("CTO", victor.title)
+        assertEquals(listOf("054-1234567", "03-6123456"), BusinessCard.parse("03-6123456 054-1234567").phones)
+    }
+
+    @Test fun aReceiptsVatAndDateAreNotItsTotal() {
+        assertEquals("118.00", Receipt.parse("חנות\nסה\"כ 118.00\nסה\"כ מע\"מ 18.00").total)
+        assertEquals("118.00", Receipt.parse("חנות\nסה\"כ 118.00 מע\"מ 18.00").total)
+        assertEquals("118.00", Receipt.parse("חנות\nסה\"כ לפני מע\"מ 100.00\nמע\"מ 18.00% 18.00\nסה\"כ כולל מע\"מ 118.00").total)
+        assertEquals("12.50", Receipt.parse("חנות\n25.12.2026\nקפה 12.50").total)
+    }
+
     @Test fun aReceiptsTotalDateAndShop() {
         val receipt = Receipt.parse("""
             סופר השכונה

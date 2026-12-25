@@ -111,7 +111,8 @@ fun DocumentScreen(store: ScanStore, title: String, pages: List<Sheet>, onBack: 
     if (collage) CollageDialog(chosen.size, onDismiss = { collage = false }) { columns, rows ->
         collage = false; extracting = false; onCollage(pages.map { it.id }.filter { it in chosen }, columns, rows)
     }
-    if (header) HeaderDialog(unmarked, first?.edit() ?: EditRecipe(), pages.size, onApply = { header = false; onHeader(it) }, onDismiss = { header = false })
+    // Not before the pages are loaded: empty choices would take the line and the numbers off every page.
+    if (header && first != null) HeaderDialog(unmarked, first.edit(), pages.size, onApply = { header = false; onHeader(it) }, onDismiss = { header = false })
     if (confirmDelete) AlertDialog(onDismissRequest = { confirmDelete = false },
         title = { Text(pluralStringResource(R.plurals.delete_pages_title, chosen.size, chosen.size)) }, text = { Text(stringResource(R.string.delete_page_message)) },
         confirmButton = { TextButton({ confirmDelete = false; extracting = false; onDeletePages(chosen.toSet()) }, modifier = Modifier.testTag("confirm-delete-pages")) {

@@ -144,32 +144,108 @@ data class EditRecipe(val frame: Frame = Frame.FULL, val turns: Int = 0, val tre
     val edgeCurves: PageEdgeCurves? get() = PageEdgeCurves(edges).takeIf { edges.isNotEmpty() && it.valid() }
     /** Everything drawn over the page removed: what text recognition should read. Erased and hidden areas stay so, and what is hidden is never read. */
     fun withoutMarks() = copy(watermark = null, stamp = null, footer = null, signatures = emptyList(), ink = emptyList(), texts = emptyList(), numberText = null, shapes = emptyList())
+    /** What decides how the page reads: two recipes alike in this give the same recognised text. */
+    fun reading() = EditRecipe().let { d -> withoutMarks().copy(watermarkPlace = d.watermarkPlace, watermarkStyle = d.watermarkStyle, watermarkSpot = d.watermarkSpot,
+        stampPlace = d.stampPlace, footerPlace = d.footerPlace, noteColor = d.noteColor, numbers = null, numberPlace = d.numberPlace) }
     val marked: Boolean get() = watermark != null || stamp != null || footer != null || numberText != null || signatures.isNotEmpty() || ink.isNotEmpty() || texts.isNotEmpty() || shapes.isNotEmpty()
     fun valid() = frame.valid() && curvature.valid() && signatures.all { it.valid() } && erase.all { it.valid() } && ink.all { it.valid() } && texts.all { it.valid() } &&
         watermarkSpot.valid() && watermarkStyle.valid() && (flatten.isEmpty() || Flattening.valid(flatten)) &&
         (outputAspect == null || outputAspect.isFinite() && outputAspect in .1f..10f) && detail.isFinite() && detail in 0f..1f &&
-        (edges.isEmpty() || PageEdgeCurves(edges).valid()) && hides.size <= 500 && hides.all { it.valid() } && shapes.size <= 500 && shapes.all { it.valid() }
+        (edges.isEmpty() || PageEdgeCurves(edges).valid()) && hides.all { it.valid() } && shapes.all { it.valid() } &&
+        listOf(hides, shapes, erase, ink, texts).all { it.size <= MAX_MARKS }
+
+    /** How far, as a share of the page height, the curve corrections can move what is on the page. */
+    private fun bend(): Float {
+        val flat = if (flatten.size == 9) flatten.sumOf { abs(it).toDouble() }.toFloat() else flatten.drop(2).maxOfOrNull { abs(it) } ?: 0f
+        val edge = edgeCurves?.let { max(PageEdgeCurves.peak(it.top), PageEdgeCurves.peak(it.bottom)) } ?: 0f
+        return (min(flat, .15f) + edge + max(abs(curvature.top), abs(curvature.bottom))).coerceAtMost(.25f)
+    }
+
+    /** From this page as shown to the page cropped at [next] of the same photo: both are flat views of one sheet. */
+    private inner class Recrop(next: Frame, private val sideMargin: Float) {
+        private val quarters = turns.mod(4)
+        private val m = Homography.product(Homography.inverse(Homography.of(next)), Homography.of(frame))
+        // Turning clockwise takes (x, y) to (1 - y, x); back undoes it.
+        private fun back(v: Vertex): Vertex { var p = v; repeat(quarters) { p = Vertex(p.y, 1f - p.x) }; return p }
+        private fun forward(v: Vertex): Vertex { var p = v; repeat(quarters) { p = Vertex(1f - p.y, p.x) }; return p }
+        fun point(v: Vertex): Vertex? {
+            val b = back(v); val h = Homography.apply(m, b.x.toDouble(), b.y.toDouble())
+            return if (h[2] < NEAR) null else forward(Vertex((h[0] / h[2]).toFloat(), (h[1] / h[2]).toFloat()))
+        }
+        /**
+         * The upright box around where the area lands, with a margin (wider when the page was bent flat), so that
+         * nothing hidden comes back into view. Null only when the area is nowhere in front of the new view.
+         */
+        fun area(mark: HideMark): HideMark? {
+            val a = back(mark.a); val b = back(mark.b)
+            val x0 = min(a.x, b.x); val x1 = max(a.x, b.x); val y0 = min(a.y, b.y) - bend(); val y1 = max(a.y, b.y) + bend()
+            val corners = listOf(x0 to y0, x1 to y0, x1 to y1, x0 to y1).map { (x, y) -> Homography.apply(m, x.toDouble(), y.toDouble()) }
+            // The part in front of the view: corners behind it are replaced by where the area's sides cross.
+            val seen = corners.indices.flatMap { i ->
+                val p = corners[i]; val q = corners[(i + 1) % 4]; val cut = if ((p[2] < NEAR) != (q[2] < NEAR)) (NEAR - p[2]) / (q[2] - p[2]) else null
+                listOfNotNull(p.takeIf { it[2] >= NEAR }, cut?.let { t -> DoubleArray(3) { k -> p[k] + (q[k] - p[k]) * t } })
+            }.map { h -> Vertex((h[0] / h[2]).toFloat(), (h[1] / h[2]).toFloat()) }
+            if (seen.isEmpty()) return null
+            val p = forward(Vertex(seen.minOf { it.x } - sideMargin, seen.minOf { it.y } - SLACK)); val q = forward(Vertex(seen.maxOf { it.x } + sideMargin, seen.maxOf { it.y } + SLACK))
+            fun span(u: Float, v: Float): Pair<Float, Float> { val lo = min(u, v).coerceIn(-HideMark.FAR, HideMark.FAR); return lo to max(v, u).coerceIn(-HideMark.FAR, HideMark.FAR).coerceAtLeast(lo + .003f) }
+            val (left, right) = span(p.x, q.x); val (top, bottom) = span(p.y, q.y)
+            return HideMark(mark.kind, Vertex(left, top), Vertex(right, bottom)).takeIf { it.valid() }
+        }
+    }
+
+    /** The hidden areas for one half when the page is split at [position] (as [Frame.split]): each half keeps what lies on it. */
+    fun hidesForHalf(position: Float, left: Boolean): List<HideMark> {
+        if (hides.isEmpty()) return emptyList()
+        val half = frame.split(position).let { if (left) it.first else it.second }
+        return Recrop(half, .04f).let { map -> hides.mapNotNull(map::area) }.filter { it.b.x > 0f && it.a.x < 1f && it.b.y > 0f && it.a.y < 1f }
+    }
 
     /**
-     * The hidden areas for one half when the page is split at [position] (a share of the unturned page's width):
-     * each keeps what lies on its side, moved into the half's own coordinates and widened by a margin, so that
-     * nothing hidden comes back into view where the split line falls a little differently on the page.
+     * The page with its crop moved to [next] on a photo of [width] x [height]: what was hidden, erased, drawn or written
+     * stays on the same spot of the photo. A hidden area that the new crop leaves out is kept, outside the page, and
+     * covers its spot again if the crop is opened later; other marks that are far outside are dropped.
      */
-    fun hidesForHalf(position: Float, left: Boolean): List<HideMark> {
-        val quarters = turns.mod(4)
-        // Turning clockwise takes (x, y) to (1 - y, x); back undoes it.
-        fun back(v: Vertex): Vertex { var p = v; repeat(quarters) { p = Vertex(p.y, 1f - p.x) }; return p }
-        fun forward(v: Vertex): Vertex { var p = v; repeat(quarters) { p = Vertex(1f - p.y, p.x) }; return p }
-        val lo = if (left) 0f else position; val hi = if (left) position else 1f
-        if (hi - lo < .01f) return emptyList()
-        val margin = .04f
-        return hides.mapNotNull { m ->
-            val a = back(m.a); val b = back(m.b)
-            val x0 = (min(a.x, b.x) - lo) / (hi - lo) - margin; val x1 = (max(a.x, b.x) - lo) / (hi - lo) + margin
-            if (x1 < 0f || x0 > 1f) return@mapNotNull null
-            val p = forward(Vertex(x0.coerceIn(-.1f, 1.1f), min(a.y, b.y))); val q = forward(Vertex(x1.coerceIn(-.1f, 1.1f), max(a.y, b.y)))
-            HideMark(m.kind, Vertex(min(p.x, q.x), min(p.y, q.y)), Vertex(max(p.x, q.x), max(p.y, q.y)))
+    fun recropped(next: Frame, width: Int, height: Int): EditRecipe {
+        if (next == frame) return this
+        val result = copy(frame = next)
+        if (hides.isEmpty() && erase.isEmpty() && ink.isEmpty() && texts.isEmpty() && shapes.isEmpty() && signatures.isEmpty()) return result
+        val map = Recrop(next, SLACK)
+        val old = CropGeometry.dimensions(frame, width, height, outputAspect).rotated(turns); val new = CropGeometry.dimensions(next, width, height, outputAspect).rotated(turns)
+        val scale = min(old.width, old.height).toFloat() / min(new.width, new.height)
+        fun near(v: Vertex) = v.x in -.2f..1.2f && v.y in -.2f..1.2f
+        fun near(v: Vertex?, reach: Float): Vertex? = v?.takeIf { it.x in -reach..1f + reach && it.y in -reach..1f + reach }
+        // A stroke that leaves the page is cut there instead of being joined across.
+        fun runs(points: List<Vertex>): List<List<Vertex>> {
+            val out = ArrayList<MutableList<Vertex>>(); var open = false
+            for (p in points) { val at = map.point(p)?.takeIf(::near); if (at == null) open = false else { if (!open) { out += mutableListOf<Vertex>(); open = true }; out.last() += at } }
+            return out
         }
+        return result.copy(hides = hides.mapNotNull(map::area),
+            erase = erase.flatMap { m ->
+                val thick = (m.width * scale).coerceIn(.001f, .5f)
+                if (m.kind != EraseKind.RECT) runs(m.points).map { m.copy(points = it, width = thick) } else {
+                    val (a, b) = m.points
+                    val at = listOf(a, Vertex(b.x, a.y), b, Vertex(a.x, b.y)).map(map::point)
+                    if (at.any { it == null }) emptyList() else at.filterNotNull().let { c ->
+                        val box = listOf(Vertex(c.minOf { it.x }, c.minOf { it.y }), Vertex(c.maxOf { it.x }, c.maxOf { it.y }))
+                        if (box[1].x < 0f || box[0].x > 1f || box[1].y < 0f || box[0].y > 1f) emptyList()
+                        else listOf(m.copy(points = box.map { Vertex(it.x.coerceIn(-.2f, 1.2f), it.y.coerceIn(-.2f, 1.2f)) }))
+                    }
+                }
+            },
+            ink = ink.flatMap { m -> runs(m.points).map { m.copy(points = it, width = (m.width * scale).coerceIn(.001f, .2f)) } },
+            texts = texts.mapNotNull { m -> near(map.point(Vertex(m.x, m.y)), .2f)?.let { m.copy(x = it.x, y = it.y, size = (m.size * scale).coerceIn(.005f, .5f)) } },
+            shapes = shapes.mapNotNull { m ->
+                val a = map.point(m.a); val b = map.point(m.b)
+                if (a == null || b == null || max(a.x, b.x) < 0f || min(a.x, b.x) > 1f || max(a.y, b.y) < 0f || min(a.y, b.y) > 1f) null
+                else m.copy(a = Vertex(a.x.coerceIn(-.2f, 1.2f), a.y.coerceIn(-.2f, 1.2f)), b = Vertex(b.x.coerceIn(-.2f, 1.2f), b.y.coerceIn(-.2f, 1.2f)), width = (m.width * scale).coerceIn(.001f, .05f)).takeIf { it.valid() }
+            },
+            signatures = signatures.mapNotNull { m ->
+                // The box is placed by its corner and sized by its width; its middle is what stays in place.
+                val tall = m.width * old.width / m.aspect / old.height
+                val share = (m.width * old.width / new.width).coerceIn(.03f, 1f); val newTall = share * new.width / m.aspect / new.height
+                near(map.point(Vertex(m.x + m.width / 2, m.y + tall / 2)), .2f)?.let { m.copy(x = it.x - share / 2, y = it.y - newTall / 2, width = share) }?.takeIf { it.valid() }
+            })
     }
 
     /**
@@ -200,6 +276,35 @@ data class EditRecipe(val frame: Frame = Frame.FULL, val turns: Int = 0, val tre
     }
 }
 
+/** The most marks of one kind on a page; the stored recipe keeps as many. */
+const val MAX_MARKS = 5000
+/** Points in front of a new view by at least this much of the depth are placed on it. */
+private const val NEAR = .02
+/** A hair of extra cover around a hidden area that moved. */
+private const val SLACK = .002f
+
+/** Plane-to-plane maps as nine numbers, row by row. */
+internal object Homography {
+    /** From the unit square to the quadrilateral of [frame]. */
+    fun of(frame: Frame): DoubleArray {
+        val p = frame.points.map { doubleArrayOf(it.x.toDouble(), it.y.toDouble()) }
+        val dx1 = p[1][0] - p[2][0]; val dx2 = p[3][0] - p[2][0]; val dy1 = p[1][1] - p[2][1]; val dy2 = p[3][1] - p[2][1]
+        val sx = p[0][0] - p[1][0] + p[2][0] - p[3][0]; val sy = p[0][1] - p[1][1] + p[2][1] - p[3][1]
+        val d = dx1 * dy2 - dx2 * dy1; val g = (sx * dy2 - dx2 * sy) / d; val h = (dx1 * sy - sx * dy1) / d
+        return doubleArrayOf(p[1][0] - p[0][0] + g * p[1][0], p[3][0] - p[0][0] + h * p[3][0], p[0][0],
+            p[1][1] - p[0][1] + g * p[1][1], p[3][1] - p[0][1] + h * p[3][1], p[0][1], g, h, 1.0)
+    }
+    fun inverse(m: DoubleArray): DoubleArray {
+        val a = doubleArrayOf(m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+            m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+            m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3])
+        val det = m[0] * a[0] + m[1] * a[3] + m[2] * a[6]
+        return DoubleArray(9) { a[it] / det }
+    }
+    fun product(a: DoubleArray, b: DoubleArray) = DoubleArray(9) { i -> (0..2).sumOf { k -> a[i / 3 * 3 + k] * b[k * 3 + i % 3] } }
+    fun apply(m: DoubleArray, x: Double, y: Double) = DoubleArray(3) { r -> m[r * 3] * x + m[r * 3 + 1] * y + m[r * 3 + 2] }
+}
+
 /** What smart erase paints out: a brush stroke [width] wide (a share of the page's short side), a rectangle (two corners), or the word or blot under a tap. */
 enum class EraseKind { STROKE, RECT, SHAPE }
 data class EraseMark(val kind: EraseKind, val points: List<Vertex>, val width: Float = .03f) {
@@ -208,9 +313,10 @@ data class EraseMark(val kind: EraseKind, val points: List<Vertex>, val width: F
 }
 /** How a hidden area looks: a solid black box, or a coarse mosaic of the page under it. */
 enum class HideKind { BLACK, MOSAIC }
-/** An area hidden on the turned page, between corners [a] (top left) and [b] (bottom right), in page fractions. */
+/** An area hidden on the turned page, between corners [a] (top left) and [b] (bottom right), in page fractions. After a closer crop it can lie outside the page. */
 data class HideMark(val kind: HideKind, val a: Vertex, val b: Vertex) {
-    fun valid() = listOf(a, b).all { it.x.isFinite() && it.y.isFinite() && it.x in -.2f..1.2f && it.y in -.2f..1.2f } && b.x - a.x >= .002f && b.y - a.y >= .002f
+    fun valid() = listOf(a, b).all { it.x.isFinite() && it.y.isFinite() && it.x in -FAR..FAR && it.y in -FAR..FAR } && b.x - a.x >= .002f && b.y - a.y >= .002f
+    companion object { const val FAR = 100f }
 }
 enum class ShapeKind { RECT, OVAL, ARROW, LINE }
 /** A shape drawn from [a] to [b] (page fractions; an arrow points at [b]) in [rgb], its line [width] a share of the page's short side. */
