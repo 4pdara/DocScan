@@ -47,3 +47,7 @@ deliverables/
 .library-upload-tools/
 research/*.json
 research/unidbg-*.png
+
+# The checks (scripts/setup.sh installs them)
+tools/checks/node_modules/
+tools/checks/.venv/
