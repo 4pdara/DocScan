@@ -46,6 +46,8 @@ android_install() {
     "$sdk/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-36" "build-tools;35.0.0" >/dev/null 2>&1
   fi
   [ -f local.properties ] || echo "sdk.dir=$sdk" >local.properties
+  mkdir -p "$HOME/.gradle/init.d"
+  cp tools/checks/cloud-mirror.gradle "$HOME/.gradle/init.d/"
 }
 
 install tools/checks/node_modules tools/checks/package-lock.json tools/checks/package.json -- node_install

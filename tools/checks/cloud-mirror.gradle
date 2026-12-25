@@ -1,0 +1,13 @@
+// Cloud sessions only; scripts/setup.sh copies this to ~/.gradle/init.d. Maven Central limits the address that cloud
+// machines share, and then answers "not found" for libraries that exist (seen on 25 December 2026). Google's public
+// mirror of Maven Central holds the same files. Releases are built on GitHub and do not use this.
+def swap = { repositories ->
+    repositories.all { repository ->
+        if (repository instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && repository.url.toString().contains('repo.maven.apache.org'))
+            repository.setUrl('https://maven-central.storage-download.googleapis.com/maven2/')
+    }
+}
+settingsEvaluated { settings ->
+    swap(settings.pluginManagement.repositories)
+    swap(settings.dependencyResolutionManagement.repositories)
+}
