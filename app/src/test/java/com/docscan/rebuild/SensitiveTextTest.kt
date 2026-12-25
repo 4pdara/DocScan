@@ -48,6 +48,14 @@ class SensitiveTextTest {
         assertTrue(SensitiveText.find(emptyList()).isEmpty())
     }
 
+    @Test fun findsNumbersHoweverTheirGroupsAreSeparated() {
+        for (phone in listOf("(03) 6123456", "054.1234567", "054 - 1234567", "054–1234567", "972-54-1234567", "+972 (0)54 123 4567", "0541234567"))
+            assertEquals(phone, listOf(SensitiveText.Kind.PHONE), SensitiveText.find(line(.1f, *phone.split(' ').toTypedArray())).map { it.kind })
+        for (id in listOf("12345678 2", "1 2345678 2", "12345678 - 2")) assertEquals(id, listOf(SensitiveText.Kind.ID), SensitiveText.find(line(.1f, *id.split(' ').toTypedArray())).map { it.kind })
+        // Prices, dates and quantities in a row are not personal details.
+        for (plain in listOf("1,250.00 13.80 6.90", "25.12.2026 14:30", "2 x 24.90 49.80", "2026 12 25 100")) assertTrue(plain, SensitiveText.find(line(.1f, *plain.split(' ').toTypedArray())).isEmpty())
+    }
+
     @Test fun hiddenAreasFollowTheirHalfWhenAPageIsSplit() {
         val left = HideMark(HideKind.BLACK, Vertex(.1f, .2f), Vertex(.3f, .3f))
         val right = HideMark(HideKind.MOSAIC, Vertex(.7f, .5f), Vertex(.9f, .6f))
@@ -56,8 +64,8 @@ class SensitiveTextTest {
         val l = recipe.hidesForHalf(.5f, left = true); val r = recipe.hidesForHalf(.5f, left = false)
         assertEquals(2, l.size); assertEquals(2, r.size)
         // On the left half (0 .. 0.5 of the page), x doubles; each area is a little wider than before.
-        assertTrue(l[0].a.x <= .2f && l[0].b.x >= .6f && l[0].a.y == .2f && l[0].b.y == .3f)
-        assertTrue("the area across the split stays hidden on both halves", l[1].b.x >= 1f && r.any { it.a.x <= 0f && it.a.y == .8f })
+        assertTrue(l[0].a.x <= .2f && l[0].b.x >= .6f && l[0].a.y in .19f.. .2f && l[0].b.y in .3f.. .31f)
+        assertTrue("the area across the split stays hidden on both halves", l[1].b.x >= 1f && r.any { it.a.x <= 0f && it.a.y in .79f.. .8f })
         assertTrue(r.any { it.kind == HideKind.MOSAIC && it.a.x <= .4f && it.b.x >= .8f })
         // A page turned a quarter: the split runs across the turned page.
         val turned = recipe.turnedBy(1, 1.4f)

@@ -49,6 +49,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
+/** Work in progress that outlives the screen it is drawn on: turning the phone builds the screen again. Emptied by the app when the tool closes. */
+val LocalHeld = staticCompositionLocalOf<HashMap<String, Any>> { HashMap() }
+
+/** Like remember, but the value also stays when the phone is turned, until the tool that uses it closes. */
+@Suppress("UNCHECKED_CAST")
+@Composable
+fun <T> rememberHeld(key: String, start: () -> T): MutableState<T> {
+    val held = LocalHeld.current
+    return remember(key) { held.getOrPut(key) { mutableStateOf(start()) } as MutableState<T> }
+}
+
 /** A page rendering that keeps showing the previous image while the next edit is drawn, so tools do not flicker. */
 class PageImage {
     var bitmap by mutableStateOf<Bitmap?>(null)

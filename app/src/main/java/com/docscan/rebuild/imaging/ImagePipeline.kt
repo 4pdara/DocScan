@@ -20,12 +20,14 @@ object ImagePipeline {
     fun ensureAvailable() { check(available) { "OpenCV initialization failed" } }
 
     fun decode(file: File, previewEdge: Int? = null): Bitmap {
-        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        val options = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888; inMutable = true }
         if (previewEdge != null) {
             val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeFile(file.path, size)
             while (max(size.outWidth, size.outHeight) / (options.inSampleSize.coerceAtLeast(1) * 2) >= previewEdge) options.inSampleSize = options.inSampleSize.coerceAtLeast(1) * 2
         }
         val decoded = requireNotNull(BitmapFactory.decodeFile(file.path, options)) { "Image decode failed" }
+        // A picture with a transparent background is a page on white paper; JPEG and the filters would make it black.
+        if (decoded.hasAlpha()) { android.graphics.Canvas(decoded).drawColor(android.graphics.Color.WHITE, android.graphics.PorterDuff.Mode.DST_OVER); decoded.setHasAlpha(false) }
         val orientation = runCatching { ExifInterface(file).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) }.getOrDefault(1)
         val matrix = Matrix().apply {
             when (orientation) {
@@ -41,12 +43,14 @@ object ImagePipeline {
         return if (matrix.isIdentity) decoded else Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, matrix, true).also { if (it !== decoded) decoded.recycle() }
     }
 
+    /** The camera's focal length as a share of the picture's diagonal, when the photo records it. */
+    fun focal(file: File): Double? = runCatching {
+        ExifInterface(file).getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0.0).takeIf { it > 0.0 }?.div(hypot(36.0, 24.0))
+    }.getOrNull()
+
     fun render(file: File, recipe: EditRecipe, previewEdge: Int? = null): Bitmap {
         val bitmap = decode(file, previewEdge)
-        val focalToDiagonal = runCatching {
-            ExifInterface(file).getAttributeDouble(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0.0)
-                .takeIf { it > 0.0 }?.div(hypot(36.0, 24.0))
-        }.getOrNull()
+        val focalToDiagonal = focal(file)
         // Magic Color and Pro choose between paper and a cover from the page itself, and on a page near the line the
         // answer changed with the size it was drawn at: the 160-pixel filter thumbnails whitened a cover that the editor
         // kept dark (owner's report on 1.3.9). The choice is now made once per page, on the page drawn at

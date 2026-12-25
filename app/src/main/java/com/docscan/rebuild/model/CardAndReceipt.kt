@@ -17,21 +17,30 @@ object BusinessCard {
     private val companyHints = listOf("בע\"מ", "בע״מ", "חברת", "קבוצת", "סטודיו", "משרד", "Ltd", "LTD", "Inc", "INC", "LLC", "GmbH", "Group", "Studio", "Company", "Co.")
     private val addressHints = listOf("רחוב", "רח'", "שד'", "שדרות", "ת.ד", "מיקוד", "Street", "St.", "Ave", "Road", "Rd.", "Suite", "P.O.")
 
+    /** Before a name these are part of it; alone or before a field of work they are the title. */
+    private val honorific = Regex("^(?:עו[\"״]ד|ד[\"״]ר|רו[\"״]ח|פרופ['׳]?|אינג['׳]?|Dr\\.?|Prof\\.?|Adv\\.?)\\s+", RegexOption.IGNORE_CASE)
+    private fun titled(line: String) = titles.any { t -> if (t.first() in 'A'..'Z') Regex("\\b$t\\b", RegexOption.IGNORE_CASE).containsMatchIn(line) else line.contains(t) }
+    private fun phones(line: String): List<String> {
+        // Israeli numbers first, so two of them on one line are not read as one long number.
+        val local = SensitiveText.israeliPhone.findAll(line).map { it.value.trim() }.toList()
+        return local + phone.findAll(SensitiveText.israeliPhone.replace(line, " | ")).map { it.value.trim() }.filter { it.count(Char::isDigit) in 9..15 }
+    }
+
     fun parse(text: String): Contact {
         val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
         val emails = lines.flatMap { email.findAll(it).map { m -> m.value.replace(" ", "") } }.distinct()
         val website = lines.firstNotNullOfOrNull { l -> web.find(l)?.value?.takeIf { !it.contains('@') } }
-        val phones = lines.flatMap { l ->
-            val withoutMail = email.replace(l, " ")
-            phone.findAll(withoutMail).map { it.value.trim() }.filter { it.count(Char::isDigit) in 9..15 }.toList()
-        }.distinct().sortedBy { p -> val d = p.filter(Char::isDigit); if (d.startsWith("05") || d.startsWith("9725")) 0 else 1 }
+        val phones = lines.flatMap { l -> phones(email.replace(l, " ")) }.distinct().sortedBy { p -> val d = p.filter(Char::isDigit); if (d.startsWith("05") || d.startsWith("9725")) 0 else 1 }
         // Lines left once contacts are taken out: the name, the title and the company.
-        val rest = lines.filter { l -> email.find(l) == null && web.find(l) == null && phone.findAll(l).none { it.value.count(Char::isDigit) >= 9 } }
+        val rest = lines.filter { l -> email.find(l) == null && web.find(l) == null && phones(l).isEmpty() }
             .map { it.trim(' ', '|', '•', '-', ',') }.filter { l -> l.count { it.isLetter() } >= 2 }
         val address = rest.firstOrNull { l -> addressHints.any { l.contains(it) } || Regex("\\d{1,4}\\s*,?\\s*\\p{L}{2,}").containsMatchIn(l) && l.any(Char::isDigit) && l.count(Char::isLetter) > 4 }
-        val title = rest.firstOrNull { l -> l != address && titles.any { t -> l.contains(t, ignoreCase = t.first().isLetter() && t.first() in 'A'..'Z') } }
+        fun nameLike(l: String) = l != address && l.split(Regex("\\s+")).size in 2..4 && l.none(Char::isDigit) && companyHints.none { l.contains(it) }
+        // "ד"ר דנה לוי" is the name, unless a name without an honorific came before it ("דנה לוי", then "עו"ד דיני משפחה").
+        val honoured = rest.firstOrNull { l -> nameLike(l) && !titled(l) || honorific.containsMatchIn(l) && honorific.replace(l, "").let { nameLike(it) && !titled(it) } }?.takeIf { honorific.containsMatchIn(it) }
+        val title = rest.firstOrNull { l -> l != address && l != honoured && titled(l) }
         val company = rest.firstOrNull { l -> l != address && l != title && companyHints.any { l.contains(it) } }
-        val name = rest.firstOrNull { l -> l != address && l != title && l != company && l.split(Regex("\\s+")).size in 2..4 && l.none(Char::isDigit) }
+        val name = honoured ?: rest.firstOrNull { l -> l != address && l != title && l != company && l.split(Regex("\\s+")).size in 2..4 && l.none(Char::isDigit) }
         return Contact(name, company ?: rest.firstOrNull { it != name && it != title && it != address && it.none(Char::isDigit) }, title, phones, emails, website, address)
     }
 }
@@ -43,9 +52,23 @@ object BusinessCard {
 object Receipt {
     data class Summary(val shop: String?, val date: String?, val total: String?, val amounts: List<String>)
 
-    private val amount = Regex("(?<![\\d.,])(?:₪\\s?)?(\\d{1,3}(?:,\\d{3})+|\\d+)[.,](\\d{2})(?!\\d)(?:\\s?₪)?")
+    private val amount = Regex("(?<![\\d.,])(?:₪\\s?)?(\\d{1,3}(?:,\\d{3})+|\\d+)[.,](\\d{2})(?!\\d|\\s?%)(?:\\s?₪)?")
     private val date = Regex("(?<!\\d)(\\d{1,2})[./\\-](\\d{1,2})[./\\-](\\d{2}|\\d{4})(?!\\d)")
     private val totalWords = listOf("סה\"כ לתשלום", "סה״כ לתשלום", "לתשלום", "סה\"כ", "סה״כ", "סך הכל", "סך הכול", "TOTAL", "Total", "total", "AMOUNT DUE", "Amount due", "Grand total", "GRAND TOTAL")
+
+    private val vat = Regex("(?:מע[\"״']?מ|\\bVAT\\b)", RegexOption.IGNORE_CASE)
+    /** The amounts on a line; a date ("25.12.2026") and a percentage are not amounts. */
+    private fun amounts(line: String) = amount.findAll(date.replace(line, " ")).toList()
+    /** The amount of a "total" line, or null when it only gives the VAT or the sum before it. */
+    private fun totalOf(line: String): String? {
+        val tax = vat.find(line) ?: return amounts(line).lastOrNull()?.let(::value)
+        val before = line.substring(0, tax.range.first).trimEnd()
+        return when {
+            before.endsWith("כולל") || before.endsWith("incl.", true) || before.endsWith("including", true) -> amounts(line).lastOrNull()?.let(::value)
+            before.endsWith("לפני") || before.endsWith("ללא") || before.endsWith("excl.", true) || before.endsWith("before", true) -> null
+            else -> amounts(before).lastOrNull()?.let(::value)
+        }
+    }
 
     private fun value(m: MatchResult) = m.groupValues[1].replace(",", "") + "." + m.groupValues[2]
 
@@ -55,9 +78,9 @@ object Receipt {
         val day = lines.firstNotNullOfOrNull { l -> date.find(l)?.let { m ->
             val d = m.groupValues[1].toInt(); val mo = m.groupValues[2].toInt()
             if (d in 1..31 && mo in 1..12) m.value else null } }
-        val amounts = lines.flatMap { l -> amount.findAll(l).map(::value).toList() }
+        val amounts = lines.flatMap { l -> amounts(l).map(::value) }
         // The last "total" line wins (subtotals come first); "לתשלום" lines before plain "סה"כ".
-        val total = totalWords.firstNotNullOfOrNull { word -> lines.lastOrNull { it.contains(word) && amount.find(it) != null }?.let { l -> amount.findAll(l).last().let(::value) } }
+        val total = totalWords.firstNotNullOfOrNull { word -> lines.filter { it.contains(word) }.mapNotNull(::totalOf).lastOrNull() }
             ?: amounts.maxByOrNull { it.toDoubleOrNull() ?: 0.0 }
         return Summary(shop, day, total, amounts)
     }

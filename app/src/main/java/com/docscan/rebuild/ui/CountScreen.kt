@@ -42,17 +42,20 @@ import kotlin.math.min
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CountScreen(picture: Bitmap, busy: Boolean, onBack: () -> Unit, onSave: (List<Pair<Float, Float>>, Float) -> Unit) {
-    var example by remember { mutableStateOf<Pair<Float, Float>?>(null) }
-    var marks by remember { mutableStateOf(listOf<Pair<Float, Float>>()) }
+    var example by rememberHeld<Pair<Float, Float>?>("count-example") { null }
+    var marks by rememberHeld("count-marks") { listOf<Pair<Float, Float>>() }
     // The size the user set (null: as measured), and the size measured on the example; only the first restarts counting.
-    var chosen by remember { mutableStateOf<Float?>(null) }
-    var measured by remember { mutableStateOf<Float?>(null) }
-    var sensitivity by remember { mutableFloatStateOf(.5f) }
+    var chosen by rememberHeld<Float?>("count-chosen") { null }
+    var measured by rememberHeld<Float?>("count-measured") { null }
+    var sensitivity by rememberHeld("count-sensitivity") { .5f }
+    // What the marks were counted for: after the phone is turned they are not counted again over the user's corrections.
+    var countedFor by rememberHeld<Any?>("count-for") { null }
     var working by remember { mutableStateOf(false) }
     var box by remember { mutableStateOf(IntSize.Zero) }
     BackHandler(onBack = onBack)
     LaunchedEffect(example, chosen, sensitivity) {
-        val at = example ?: run { working = false; return@LaunchedEffect }
+        val at = example ?: run { working = false; countedFor = null; return@LaunchedEffect }
+        val wanted = Triple(at, chosen, sensitivity); if (countedFor == wanted) return@LaunchedEffect
         // Waits for a slider to settle before counting again.
         delay(200)
         working = true
@@ -62,7 +65,7 @@ fun CountScreen(picture: Bitmap, busy: Boolean, onBack: () -> Unit, onSave: (Lis
                 val m = Mat(); try { Utils.bitmapToMat(picture, m); ObjectCount.count(m, at.first, at.second, chosen, sensitivity) } finally { m.release() }
             }.getOrNull()
         }
-        if (result != null) { marks = result.centres; if (chosen == null) measured = result.size }
+        if (result != null) { marks = result.centres; if (chosen == null) measured = result.size; countedFor = wanted }
         working = false
     }
     val size = chosen ?: measured ?: .05f

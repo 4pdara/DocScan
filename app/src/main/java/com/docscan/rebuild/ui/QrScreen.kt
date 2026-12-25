@@ -146,7 +146,7 @@ private fun CodeResults(codes: List<ScannedCode>, onAgain: () -> Unit) {
                     SelectionContainer { Text(code.display, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.testTag("qr-text")) }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         val action: Intent? = when (parsed) {
-                            is URIParsedResult -> Intent(Intent.ACTION_VIEW, Uri.parse(parsed.getURI()))
+                            is URIParsedResult -> Intent(Intent.ACTION_VIEW, Uri.parse(parsed.getURI()).normalizeScheme())
                             is TelParsedResult -> Intent(Intent.ACTION_DIAL, Uri.parse(parsed.getTelURI()))
                             is EmailAddressParsedResult -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + parsed.tos.orEmpty().joinToString(","))).apply {
                                 parsed.subject?.let { putExtra(Intent.EXTRA_SUBJECT, it) }; parsed.body?.let { putExtra(Intent.EXTRA_TEXT, it) } }

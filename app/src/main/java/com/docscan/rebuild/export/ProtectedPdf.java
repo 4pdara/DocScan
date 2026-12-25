@@ -21,7 +21,7 @@ import javax.crypto.spec.SecretKeySpec;
  * A PDF of JPEG pages that opens only with a password: the standard security handler, revision 6 (AES-256,
  * ISO 32000-2 section 7.6.4). Every stream is encrypted with the file key; the owner password is random, so
  * nobody can lift the protection without the password. Plain Java with no Android types, so the same class is
- * checked on a computer against qpdf.
+ * checked on a computer against qpdf. {@link #writeOpen} writes the same pages without a password.
  */
 public final class ProtectedPdf {
     /**
@@ -44,6 +44,8 @@ public final class ProtectedPdf {
     private final List<Integer> offsets = new ArrayList<>();
     private long position;
 
+    private boolean open;
+
     private ProtectedPdf() { random.nextBytes(fileKey); }
 
     /** Pages are asked for one at a time, in order, so a long document never holds more than one page in memory. */
@@ -60,6 +62,13 @@ public final class ProtectedPdf {
         if (pages.count() == 0) throw new IllegalArgumentException("No pages");
         if (password.isEmpty()) throw new IllegalArgumentException("Empty password");
         new ProtectedPdf().document(pages, password, out);
+    }
+
+    /** The same document without a password: anyone can open it. */
+    public static void writeOpen(Pages pages, OutputStream out) throws IOException, GeneralSecurityException {
+        if (pages.count() == 0) throw new IllegalArgumentException("No pages");
+        ProtectedPdf pdf = new ProtectedPdf(); pdf.open = true;
+        pdf.document(pages, "", out);
     }
 
     /** UTF-8 of the NFKC-normalised password, at most 127 bytes (the SASLprep step of the standard). */
@@ -130,7 +139,7 @@ public final class ProtectedPdf {
         emit(out, id + " 0 obj\n");
     }
     private void stream(OutputStream out, int id, String dictionary, byte[] plain) throws IOException, GeneralSecurityException {
-        byte[] sealed = seal(plain);
+        byte[] sealed = open ? plain : seal(plain);
         begin(out, id);
         emit(out, "<< " + dictionary + " /Length " + sealed.length + " >>\nstream\n");
         emit(out, sealed);
@@ -165,7 +174,8 @@ public final class ProtectedPdf {
         begin(out, 1); emit(out, "<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
         begin(out, 2); emit(out, "<< /Type /Pages /Kids [ " + kids + "] /Count " + pageCount + " >>\nendobj\n");
         begin(out, 3);
-        emit(out, "<< /Filter /Standard /V 5 /R 6 /Length 256 /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /StmF /StdCF /StrF /StdCF"
+        if (open) emit(out, "<< /Producer (DocScan) >>\nendobj\n");
+        else emit(out, "<< /Filter /Standard /V 5 /R 6 /Length 256 /CF << /StdCF << /AuthEvent /DocOpen /CFM /AESV3 /Length 32 >> >> /StmF /StdCF /StrF /StdCF"
             + " /O " + hex(o) + " /U " + hex(u) + " /OE " + hex(oe) + " /UE " + hex(ue) + " /Perms " + hex(perms)
             + " /P " + permissions + " /EncryptMetadata true >>\nendobj\n");
         for (int i = 0; i < pageCount; i++) {
@@ -184,7 +194,7 @@ public final class ProtectedPdf {
         for (int offset : offsets) table.write(String.format(Locale.ROOT, "%010d 00000 n \n", offset).getBytes(StandardCharsets.ISO_8859_1));
         emit(out, table.toByteArray());
         String id = hex(randomBytes(16));
-        emit(out, "trailer\n<< /Size " + count + " /Root 1 0 R /Encrypt 3 0 R /ID [" + id + " " + id + "] >>\nstartxref\n" + xref + "\n%%EOF\n");
+        emit(out, "trailer\n<< /Size " + count + (open ? " /Root 1 0 R /Info 3 0 R /ID [" : " /Root 1 0 R /Encrypt 3 0 R /ID [") + id + " " + id + "] >>\nstartxref\n" + xref + "\n%%EOF\n");
         out.flush();
     }
 }

@@ -40,11 +40,16 @@ object TextPages {
             .setAlignment(Layout.Alignment.ALIGN_NORMAL).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
             .setLineSpacing(0f, 1.2f).setIncludePad(false).build()
         val room = HEIGHT - 2 * MARGIN
-        var first = 0; var count = 0
-        while (first < layout.lineCount && count < MAX_PAGES) {
-            val top = layout.getLineTop(first)
-            var last = first
-            while (last + 1 < layout.lineCount && layout.getLineBottom(last + 1) - top <= room) last++
+        // The lines of each page first, so a file that is too long is refused before any page is drawn.
+        val pages = ArrayList<IntRange>(); var next = 0
+        while (next < layout.lineCount) {
+            if (pages.size == MAX_PAGES) throw com.docscan.rebuild.data.UserMessage(com.docscan.rebuild.R.string.text_too_long)
+            var last = next
+            while (last + 1 < layout.lineCount && layout.getLineBottom(last + 1) - layout.getLineTop(next) <= room) last++
+            pages += next..last; next = last + 1
+        }
+        for (lines in pages) {
+            val first = lines.first; val last = lines.last; val top = layout.getLineTop(first)
             val bitmap = Bitmap.createBitmap(WIDTH, HEIGHT, Bitmap.Config.ARGB_8888)
             try {
                 val canvas = Canvas(bitmap); canvas.drawColor(Color.WHITE)
@@ -52,8 +57,7 @@ object TextPages {
                 canvas.clipRect(0, top, WIDTH - 2 * MARGIN, layout.getLineBottom(last)); layout.draw(canvas); canvas.restore()
                 page(bitmap, body.substring(layout.getLineStart(first), layout.getLineEnd(last)).trim('\n'))
             } finally { bitmap.recycle() }
-            count++; first = last + 1
         }
-        return count
+        return pages.size
     }
 }

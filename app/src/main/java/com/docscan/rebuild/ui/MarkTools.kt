@@ -39,9 +39,9 @@ import kotlin.math.roundToInt
 @Composable
 fun HideTool(store: ScanStore, page: Sheet, recipe: EditRecipe, language: String, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var marks by remember { mutableStateOf(recipe.hides) }
-    var undo by remember { mutableStateOf(listOf<List<HideMark>>()) }
-    var redo by remember { mutableStateOf(listOf<List<HideMark>>()) }
+    var marks by rememberHeld("hides:${page.id}") { recipe.hides }
+    var undo by rememberHeld("hides-undo:${page.id}") { listOf<List<HideMark>>() }
+    var redo by rememberHeld("hides-redo:${page.id}") { listOf<List<HideMark>>() }
     var kind by remember { mutableStateOf(HideKind.BLACK) }
     var box by remember { mutableStateOf<Pair<Offset, Offset>?>(null) }
     var searching by remember { mutableStateOf(false) }
@@ -108,9 +108,9 @@ fun HideTool(store: ScanStore, page: Sheet, recipe: EditRecipe, language: String
 /** Shapes: drag to draw a rectangle, an oval, an arrow or a line in a colour and thickness. */
 @Composable
 fun ShapeTool(store: ScanStore, page: Sheet, recipe: EditRecipe, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
-    var shapes by remember { mutableStateOf(recipe.shapes) }
-    var undo by remember { mutableStateOf(listOf<List<ShapeMark>>()) }
-    var redo by remember { mutableStateOf(listOf<List<ShapeMark>>()) }
+    var shapes by rememberHeld("shapes:${page.id}") { recipe.shapes }
+    var undo by rememberHeld("shapes-undo:${page.id}") { listOf<List<ShapeMark>>() }
+    var redo by rememberHeld("shapes-redo:${page.id}") { listOf<List<ShapeMark>>() }
     var kind by remember { mutableStateOf(ShapeKind.RECT) }
     var colour by remember { mutableIntStateOf(0xD32F2F) }
     var level by remember { mutableFloatStateOf(5f) }

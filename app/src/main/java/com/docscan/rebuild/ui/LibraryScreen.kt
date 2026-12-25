@@ -72,7 +72,8 @@ fun LibraryScreen(
     LaunchedEffect(allTags) { if (tagFilter != null && tagFilter !in allTags) tagFilter = null }
     // Search finds titles and tags; a chosen tag shows only its documents.
     val visible = (if (inTrash) trash else entries).filter { e -> e.book.title.contains(search, true) || tags[e.book.id].orEmpty().any { it.contains(search, true) } }
-        .filter { e -> tagFilter == null || tagFilter in tags[e.book.id].orEmpty() }
+        // The tags are offered only in "files", so only there they choose.
+        .filter { e -> !inFolders || tagFilter == null || tagFilter in tags[e.book.id].orEmpty() }
         // In "files" the current folder's documents; a search or a tag looks through every folder.
         .filter { e -> !inFolders || search.isNotBlank() || tagFilter != null || placement[e.book.id] == folder }
     val subfolders = if (inFolders && search.isBlank() && tagFilter == null) folders.filter { it.parent == folder }.sortedBy { it.name.lowercase() } else emptyList()

@@ -117,9 +117,9 @@ private fun Path.through(points: List<Offset>) = apply { moveTo(points[0].x, poi
 @Composable
 fun EraseTool(store: ScanStore, page: Sheet, recipe: EditRecipe, language: String, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var marks by remember { mutableStateOf(recipe.erase) }
-    var undo by remember { mutableStateOf(listOf<List<EraseMark>>()) }
-    var redo by remember { mutableStateOf(listOf<List<EraseMark>>()) }
+    var marks by rememberHeld("erase:${page.id}") { recipe.erase }
+    var undo by rememberHeld("erase-undo:${page.id}") { listOf<List<EraseMark>>() }
+    var redo by rememberHeld("erase-redo:${page.id}") { listOf<List<EraseMark>>() }
     var mode by remember { mutableStateOf("brush") }
     var thickness by remember { mutableFloatStateOf(.03f) }
     var compare by remember { mutableStateOf(false) }
@@ -234,7 +234,7 @@ private fun inkOf(bitmap: Bitmap, words: List<WordBox>): Pair<Int, Boolean> {
 @Composable
 fun TextEditTool(store: ScanStore, page: Sheet, recipe: EditRecipe, language: String, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
     val context = LocalContext.current
-    var working by remember { mutableStateOf(recipe) }
+    var working by rememberHeld("text:${page.id}") { recipe }
     var words by remember { mutableStateOf<List<WordBox>?>(null) }
     var failed by remember { mutableStateOf(false) }
     var chosen by remember { mutableStateOf(setOf<WordBox>()) }
@@ -310,9 +310,9 @@ fun TextEditTool(store: ScanStore, page: Sheet, recipe: EditRecipe, language: St
 /** Brush: draw with a pen or a highlighter in a colour and size; the eraser removes whole strokes it touches. */
 @Composable
 fun BrushTool(store: ScanStore, page: Sheet, recipe: EditRecipe, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
-    var strokes by remember { mutableStateOf(recipe.ink) }
-    var undo by remember { mutableStateOf(listOf<List<InkStroke>>()) }
-    var redo by remember { mutableStateOf(listOf<List<InkStroke>>()) }
+    var strokes by rememberHeld("ink:${page.id}") { recipe.ink }
+    var undo by rememberHeld("ink-undo:${page.id}") { listOf<List<InkStroke>>() }
+    var redo by rememberHeld("ink-redo:${page.id}") { listOf<List<InkStroke>>() }
     var kind by remember { mutableStateOf("pen") }
     var colour by remember { mutableIntStateOf(0x1E88E5) }
     var level by remember { mutableFloatStateOf(6f) }
@@ -366,7 +366,7 @@ private val textColours = listOf(0x1A1A1A, 0x787878, 0xFFFFFF, 0xC8281E, 0x1E50C
 /** Add text: tap the page to write there, drag text to move it, and change its font, colour and size. */
 @Composable
 fun TextMarkTool(store: ScanStore, page: Sheet, recipe: EditRecipe, onDone: (EditRecipe) -> Unit, onCancel: () -> Unit) {
-    var texts by remember { mutableStateOf(recipe.texts) }
+    var texts by rememberHeld("texts:${page.id}") { recipe.texts }
     var chosen by remember { mutableIntStateOf(-1) }
     var asking by remember { mutableStateOf<Vertex?>(null) }
     var editing by remember { mutableStateOf(false) }
@@ -462,12 +462,12 @@ private fun freeWatermark(recipe: EditRecipe, aspect: Float): Triple<MarkPlace, 
 fun WatermarkTool(store: ScanStore, page: Sheet, recipe: EditRecipe, offerAllPages: Boolean, onDone: (EditRecipe, Boolean) -> Unit, onCancel: () -> Unit) {
     val aspect = remember(page.id, recipe.frame, recipe.turns) { CropGeometry.dimensions(recipe.frame, page.width, page.height, recipe.outputAspect).rotated(recipe.turns).aspect }
     val start = remember { freeWatermark(recipe, aspect) }
-    var text by remember { mutableStateOf(recipe.watermark.orEmpty()) }
-    var place by remember { mutableStateOf(start.first) }
-    var style by remember { mutableStateOf(start.second) }
-    var spot by remember { mutableStateOf(start.third) }
-    var allPages by remember { mutableStateOf(offerAllPages) }
-    var asking by remember { mutableStateOf(recipe.watermark == null) }
+    var text by rememberHeld("watermark:${page.id}") { recipe.watermark.orEmpty() }
+    var place by rememberHeld("watermark-place:${page.id}") { start.first }
+    var style by rememberHeld("watermark-style:${page.id}") { start.second }
+    var spot by rememberHeld("watermark-spot:${page.id}") { start.third }
+    var allPages by rememberHeld("watermark-all:${page.id}") { offerAllPages }
+    var asking by rememberHeld("watermark-asking:${page.id}") { recipe.watermark == null }
     val image = rememberPageImage(store, page, recipe.copy(watermark = null))
     ToolFrame(R.string.watermark, "watermark-tool", onCancel, {
         onDone(recipe.copy(watermark = text.trim().take(40).ifBlank { null }, watermarkPlace = place, watermarkStyle = style, watermarkSpot = spot), allPages && offerAllPages)

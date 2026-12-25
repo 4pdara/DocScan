@@ -47,6 +47,9 @@ class DocumentLock(context: Context) {
         changes.value++
     }
 
+    /** Pages of [sources] are now also in [copy]: if one of them asks for the code, so does the copy (open for now). */
+    fun keepLocked(sources: Collection<String>, copy: String) { if (sources.any(::locked) && !locked(copy)) { setLocked(copy, true); opened(copy) } }
+
     /** Removes the code; only after it was entered. Every document is unlocked. */
     fun removeCode() { prefs.edit().clear().apply(); open.clear(); openFolders.clear(); changes.value++ }
 

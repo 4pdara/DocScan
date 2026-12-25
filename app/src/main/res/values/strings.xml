@@ -156,6 +156,8 @@
     <string name="restore_backup">Restore from backup</string>
     <string name="backup_hint">A full backup includes originals, edits, page order, trash and recognized text. Restore adds documents without replacing existing ones. Save the backup outside the app.</string>
     <string name="backup_saved">Library backup saved</string>
+    <string name="text_too_long">The file is too long: up to 400,000 characters or 300 pages. You can divide it into several files.</string>
+    <string name="pdf_password_lost">The file was not saved: a password is not kept when the app closes in the middle. Make the password PDF again.</string>
     <string name="backup_not_made">The backup was not made. The file you chose was not changed.</string>
     <string name="backup_incomplete">The backup stopped in the middle. The file that was saved is not complete, so do not rely on it. Check that there is enough free space and try again.</string>
     <string name="backup_restored">Backup restored; existing documents preserved</string>
