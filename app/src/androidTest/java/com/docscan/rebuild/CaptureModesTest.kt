@@ -41,11 +41,12 @@ class CaptureModesTest {
         try {
             val parts = files.map { store.captured(book.id, it) }
             val hashes = parts.map { hash(store.source(it)) }
-            val joined = store.longScan(book.id, parts, "Long parts")
+            var kept = ""; val joined = store.longScan(book.id, parts, "Long parts") { kept = it }
             // One page is left in the document; the three photos are kept, unchanged, in a document in the trash.
             val left = store.dao.snapshot(book.id)
             assertEquals(listOf(joined.id), left.map { it.id })
             val holder = store.dao.allBooks().single { it.title == "Long parts" && it.trashedAt != null && store.dao.snapshot(it.id).map { p -> p.id }.toSet() == parts.map { p -> p.id }.toSet() }
+            assertEquals(holder.id, kept)
             assertEquals(hashes, store.dao.snapshot(holder.id).sortedBy { it.position }.map { hash(store.source(it)) })
             // As long as the receipt, and the same receipt: every row band matches the original.
             ImagePipeline.ensureAvailable()

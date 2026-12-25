@@ -585,7 +585,11 @@ fun ScanApp(store: ScanStore) {
     if (merging) MergeDialog(books.filter { it.pageCount > 0 && lock.isOpen(it.book.id) }, onDismiss = { merging = false }) { ids ->
         merging = false
         val name = books.firstOrNull { it.book.id == ids.first() }?.book?.title ?: context.getString(R.string.document)
-        vm.perform(R.string.merged) { val merged = store.merge(ids, context.getString(R.string.merged_title, name)); bookId = merged.id; route = "document" }
+        vm.perform(R.string.merged) {
+            val merged = store.merge(ids, context.getString(R.string.merged_title, name))
+            folderStore.move(listOf(merged.id), libraryFolder); lock.keepLocked(ids, merged.id)
+            bookId = merged.id; route = "document"
+        }
     }
     signPage?.let { id ->
         val mark = signMark
@@ -636,6 +640,7 @@ fun ScanApp(store: ScanStore) {
             "idphoto" -> IdPhotoScreen(vm.busy, onBack = { route = "library" }) { file, crop, size, backdrop ->
                 vm.perform(R.string.idphoto_created) {
                     val book = store.create(context.getString(R.string.idphoto_title, DateFormat.getDateInstance(DateFormat.SHORT).format(Date())))
+                    folderStore.move(listOf(book.id), libraryFolder)
                     store.idPhotos(book.id, file, crop, size, backdrop); bookId = book.id; route = "document"
                 }
             }
@@ -649,7 +654,7 @@ fun ScanApp(store: ScanStore) {
                     if (retakeId != null) { retakeId = null; route = "editor" }
                     else if (captured.isEmpty() && id == draft) { store.discard(id); draft = null; ocrMode = false; idCard = false; bookId = null; route = "library" }
                     else if (scanMode == "long" && captured.size >= 2) {
-                        val joined = store.longScan(id, captured, context.getString(R.string.longscan_parts, currentTitle))
+                        val joined = store.longScan(id, captured, context.getString(R.string.longscan_parts, currentTitle)) { parts -> folderStore.move(listOf(parts), folderStore.folderOf(id)) }
                         scanMode = null; editorStart = "filters"; pageId = joined.id; route = "review"
                     }
                     else if (idCard && captured.size == 1) {

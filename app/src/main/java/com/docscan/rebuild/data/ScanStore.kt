@@ -481,9 +481,9 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
     /**
      * Long scan (1.3.4): [parts], each cropped and straightened as edited, joined top to bottom into one new page of
      * [bookId] with the first part's filter. The separate shots are not deleted: they move, unchanged, to a document
-     * named [partsTitle] in the trash, from where they can be restored.
+     * named [partsTitle] in the trash, from where they can be restored; [kept] gets its id.
      */
-    suspend fun longScan(bookId: String, parts: List<Sheet>, partsTitle: String): Sheet {
+    suspend fun longScan(bookId: String, parts: List<Sheet>, partsTitle: String, kept: (String) -> Unit = {}): Sheet {
         require(parts.size >= 2)
         val bytes = withContext(Dispatchers.Default) {
             com.docscan.rebuild.imaging.ImagePipeline.ensureAvailable()
@@ -508,6 +508,7 @@ class ScanStore(val context: Context, val database: ScanDatabase) {
         withContext(Dispatchers.IO) {
             lock.withLock { database.withTransaction {
                 val now = System.currentTimeMillis(); val holder = Notebook(UUID.randomUUID().toString(), partsTitle, now, now)
+                kept(holder.id)
                 dao.insert(holder); parts.forEachIndexed { i, p -> dao.relocate(p.id, holder.id, i) }
             } }
         }
