@@ -41,8 +41,9 @@ files() { git ls-files -z | "$py" tools/checks/files.py; }
 # Without the phone signing key: these builds are never the ones that are published.
 gradle() { env -u SCANNER_KEYSTORE -u SCANNER_KEYSTORE_PASSWORD ./gradlew --console=plain -q --continue "$@"; }
 app() {
-  local tasks=(testDebugUnitTest lintDebug)
-  [ "$mode" = "--full" ] && tasks+=(assembleDebug assembleDebugAndroidTest)
+  # Tests and lint do not read the text-recognition models, so a push does not wait for their server (Hugging Face).
+  local tasks=(testDebugUnitTest lintDebug -x prepareOcrAssets)
+  [ "$mode" = "--full" ] && tasks=(testDebugUnitTest lintDebug assembleDebug assembleDebugAndroidTest)
   gradle "${tasks[@]}" || return
   "$py" tools/checks/lint.py || return
   [ "$mode" = "--full" ] || return 0
