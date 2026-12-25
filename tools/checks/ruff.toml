@@ -1,0 +1,11 @@
+# Rules that catch bugs, not style.
+[lint]
+select = ["E9", "F", "B006", "B023"]
+# Unused imports and names are harmless, and some files had them before these checks.
+ignore = ["F401", "F841"]
+[lint.per-file-ignores]
+# A Ghidra script: Ghidra supplies currentProgram, monitor and getScriptArgs.
+"research/NativeBoundary.py" = ["F821"]
+# Each of these functions is used only inside its own turn of the loop.
+"research/dex_signatures.py" = ["B023"]
+"tools/pagenet/combreal.py" = ["B023"]

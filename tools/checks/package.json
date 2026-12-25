@@ -1,0 +1,8 @@
+{
+  "name": "docscan-checks",
+  "private": true,
+  "description": "Secret scanning. Not part of the app.",
+  "devDependencies": {
+    "secretlint": "15.1.0"
+  }
+}
