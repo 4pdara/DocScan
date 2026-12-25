@@ -1,6 +1,7 @@
 package com.docscan.rebuild.export
 
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Page size, orientation and margins of exported PDFs. [Paper.FIT] gives every page the shape of its scan
@@ -18,6 +19,8 @@ data class PdfLayout(val paper: Paper = Paper.FIT, val orientation: Orientation 
     data class Placement(val pageWidth: Double, val pageHeight: Double, val x: Double, val y: Double, val width: Double, val height: Double) {
         /** The image's top edge measured from the top of the page, for canvases whose origin is the top left. */
         val top: Double get() = pageHeight - y - height
+        /** The page in whole points, as Android's own PDF writer needs and readers that cut fractions show it; the image stays where it was from the top left. */
+        fun inWholePoints(): Placement { val tall = pageHeight.roundToInt().coerceAtLeast(1).toDouble(); return copy(pageWidth = pageWidth.roundToInt().coerceAtLeast(1).toDouble(), pageHeight = tall, y = tall - top - height) }
     }
 
     fun place(pixelWidth: Int, pixelHeight: Int): Placement {

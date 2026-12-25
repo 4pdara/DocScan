@@ -25,4 +25,12 @@ class PdfLayoutTest {
         assertEquals(612.0, portrait.pageWidth, 1e-9); assertEquals(612.0, portrait.width, 1e-9); assertEquals(408.0, portrait.height, 1e-9)
         assertEquals((792.0 - 408.0) / 2, portrait.y, 1e-9)
     }
+
+    @Test fun ordinaryPdfPagesAreWholePointsAndTheScanDoesNotMove() {
+        val a4 = PdfLayout(PdfLayout.Paper.A4, margin = PdfLayout.Margin.NORMAL).place(1800, 2400); val whole = a4.inWholePoints()
+        assertEquals(595.0, whole.pageWidth, 0.0); assertEquals(842.0, whole.pageHeight, 0.0)
+        assertEquals(listOf(a4.x, a4.width, a4.height), listOf(whole.x, whole.width, whole.height)); assertEquals(a4.top, whole.top, 1e-9)
+        assertEquals(893.0, PdfLayout().place(1000, 1500).inWholePoints().pageHeight, 0.0)
+        assertEquals(1.0, PdfLayout().place(100_000, 10).inWholePoints().pageHeight, 0.0)
+    }
 }

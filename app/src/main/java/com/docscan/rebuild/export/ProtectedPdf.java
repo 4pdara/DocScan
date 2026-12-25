@@ -183,7 +183,9 @@ public final class ProtectedPdf {
             String w = number(page.width), h = number(page.height);
             begin(out, id);
             emit(out, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + w + " " + h + "] /Resources << /XObject << /Im0 " + (id + 2) + " 0 R >> >> /Contents " + (id + 1) + " 0 R >>\nendobj\n");
-            stream(out, id + 1, "", ("q " + number(page.drawWidth) + " 0 0 " + number(page.drawHeight) + " " + number(page.x) + " " + number(page.y) + " cm /Im0 Do Q").getBytes(StandardCharsets.ISO_8859_1));
+            // White paper under the scan: readers that draw over their own background would show it in the margins.
+            String paper = open ? "1 1 1 rg 0 0 " + w + " " + h + " re f " : "";
+            stream(out, id + 1, "", (paper + "q " + number(page.drawWidth) + " 0 0 " + number(page.drawHeight) + " " + number(page.x) + " " + number(page.y) + " cm /Im0 Do Q").getBytes(StandardCharsets.ISO_8859_1));
             stream(out, id + 2, "/Type /XObject /Subtype /Image /Width " + page.pixelWidth + " /Height " + page.pixelHeight
                 + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode", page.jpeg);
         }
