@@ -15,6 +15,7 @@ class OpenPdfTest {
         }, out) }.toByteArray()
         val text = String(bytes, Charsets.ISO_8859_1)
         assertTrue(text.startsWith("%PDF-1.7")); assertFalse(text.contains("/Encrypt")); assertTrue(text.contains("/Count 2"))
+        assertEquals("each page is white paper", 2, Regex("1 1 1 rg 0 0 595(\\.0+)? 842(\\.0+)? re f").findAll(text).count())
         pictures.forEach { assertTrue(text.contains(String(it, Charsets.ISO_8859_1))) }
         val table = text.substring(text.lastIndexOf("startxref") + 10).trim().lines()[0].toInt(); assertTrue(text.startsWith("xref", table))
         val offsets = Regex("(\\d{10}) 00000 n").findAll(text.substring(table)).map { it.groupValues[1].toInt() }.toList(); assertEquals(9, offsets.size)
