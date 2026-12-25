@@ -132,7 +132,7 @@ class DocumentOutput(private val context: Context, private val store: ScanStore)
                         val bitmap = pdfBitmap(pages[index], size)
                         try {
                             val jpeg = java.io.ByteArrayOutputStream().also { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) }.toByteArray()
-                            val at = layout.place(bitmap.width, bitmap.height)
+                            val at = layout.place(bitmap.width, bitmap.height).let { if (password == null) it.inWholePoints() else it }
                             return ProtectedPdf.Page(jpeg, bitmap.width, bitmap.height, at.pageWidth, at.pageHeight, at.x, at.y, at.width, at.height)
                         } finally { bitmap.recycle() }
                     }
